@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Couch Runners: TV</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/style.css">
+<script>document.documentElement.dataset.theme = localStorage.getItem('couchrunners-theme') || 'dark';</script>
+</head>
+<body>
+<div class="tv">
+  <div class="top">
+    <div><h1 class="logo">COUCH <b>RUNNERS</b></h1><div class="round" id="round"></div></div>
+    <div>
+      <button class="secondary" id="nudge" hidden title="Make a move for whoever we're waiting on">Play for them</button>
+      <button class="secondary" id="newgame" hidden>New game</button>
+      <button class="secondary" id="theme" title="Switch theme"></button>
+    </div>
+  </div>
+  <div class="stage" id="stage"></div>
+  <div class="strip" id="strip"></div>
+</div>
+<script src="/common.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+let st = null;      // what's on screen
+let latest = null;  // newest from the server; shown once its events have played
+let shownSeq = null;
+let queue = [];
+let playing = false;
+let joinUrl = '';
+
+const conn = connect(null, (s) => {
+  latest = s;
+  const last = s.events.length ? s.events[s.events.length - 1].seq : 0;
+  // First load, a new game or a restarted server: jump straight there.
+  if (shownSeq == null || (last && last < shownSeq) || !s.race) {
+    queue = [];
+    if (last || shownSeq == null) shownSeq = last;
+  } else {
+    const seen = queue.length ? queue[queue.length - 1].seq : shownSeq;
+    queue.push(...s.events.filter((e) => e.seq > seen));
+    // Hopelessly behind (or the tab was hidden): skip to the last few.
+    if (queue.length > 24 || document.hidden) queue = queue.slice(-6);
+  }
+  if (!playing) play();
+}, toast);
+const send = (type, extra = {}) => conn.send({ type, ...extra });
+
+/** Play queued events one at a time, then settle on the latest state. */
+function play() {
+  const e = queue.shift();
+  if (!e) {
+    playing = false;
+    st = latest;
+    render();
+    return;
+  }
+  playing = true;
+  shownSeq = e.seq;
+  // A new race: put its track up before its first event.
+  if (!st.race || st.phase.kind !== 'race') {
+    st = { ...latest, phase: { kind: 'race' } };
+    render();
+  }
+  showEvent(e);
+  // Speed up if we've fallen behind.
+  setTimeout(play, queue.length > 14 ? 260 : queue.length > 7 ? 480 : 750);
+}
+
+fetch('/info').then((r) => r.json()).then((i) => { joinUrl = i.join_url; if (st) render(); });
+$('theme').textContent = themeIcon();
+$('theme').onclick = () => { toggleTheme(); $('theme').textContent = themeIcon(); };
+$('nudge').onclick = () => send('nudge');
+$('newgame').onclick = () => {
+  if (st.phase.kind === 'game_over' || confirm('Abandon this game and go back to the lobby?')) send('new_game');
+};
+$('stage').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-act]');
+  if (!t) return;
+  const act = t.dataset.act;
+  if (act === 'kick') {
+    if (confirm(`Remove ${st.players[+t.dataset.seat].name} from the game?`)) send('kick', { seat: +t.dataset.seat });
+  } else send(act);
+});
+
+// Keep the TV awake where supported.
+if (navigator.wakeLock) {
+  const lock = () => navigator.wakeLock.request('screen').catch(() => {});
+  lock();
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && lock());
+}
+
+function render() {
+  const ph = st.phase.kind;
+  $('round').textContent = ['lineup', 'race', 'results'].includes(ph) ? `Race ${st.race_no + 1} of ${st.race_count} · ${st.track.name}` : '';
+  $('newgame').hidden = ph === 'lobby';
+  $('nudge').hidden = !st.players.some((p) => p.waiting);
+  if (ph === 'race') renderRace();
+  else setHtml($('stage'), stageHtml());
+  setHtml($('strip'), ['draft', 'lineup', 'race'].includes(ph) ? st.players.map((p) => `
+    <span class="chip ${p.waiting ? 'waiting' : ''} ${p.connected ? '' : 'off'}">${avatar(p, 'sm')}${esc(p.name)}
+      <span class="muted">${ph === 'draft' ? p.team.map((k) => st.cast[k].emoji).join('') : `${p.score} pts · ${p.snacks} 🍪`}${ph === 'lineup' && p.picked ? ' ✓' : ''}</span></span>`).join('') : '');
+}
+
+function stageHtml() {
+  const P = st.players;
+  switch (st.phase.kind) {
+    case 'lobby': {
+      const need = st.min_players - P.length;
+      return `<div class="join-box">
+          <a href="${esc(joinUrl)}" target="_blank" rel="noopener"><img class="qr" src="/qr.svg" alt="Join QR code"></a>
+          <div class="steps">
+            <div>📱 Scan the code, or go to</div>
+            <a class="url" href="${esc(joinUrl)}" target="_blank" rel="noopener">${esc(joinUrl)}</a>
+            <div>🧦 Draft ${st.team_size} household oddballs, each with a power</div>
+            <div>🏁 Race them through ${st.race_count} rooms, one per race</div>
+            <div>🍪 Spend snacks to reroll</div>
+            <div class="muted" style="font-size:18px">${st.min_players}–${st.max_players} players</div>
+          </div></div>
+        <div class="lobby-players">${P.map((p, i) => `<span class="chip" data-act="kick" data-seat="${i}" title="Click to remove">${avatar(p, 'sm')}${esc(p.name)}</span>`).join('') || '<span class="muted">Waiting for players…</span>'}</div>
+        <button class="start-btn" data-act="start" ${need > 0 ? 'disabled' : ''}>${need > 0 ? `Need ${need} more player${need === 1 ? '' : 's'}` : `Start game · ${P.length} players`}</button>`;
+    }
+    case 'draft': {
+      const p = P.find((x) => x.waiting);
+      return `<h2>${esc(p.name)}, draft a racer</h2><div class="market">${st.market.map((k) => racerCard(st, k)).join('')}</div>`;
+    }
+    case 'lineup': {
+      const left = P.filter((p) => !p.picked).length;
+      return `<h2>Next up: the ${esc(st.track.name)}</h2><div class="hint">${esc(st.track.blurb)}</div>
+        ${trackSvg()}
+        <div class="hint">${st.track.points.map((n, i) => `${['🥇', '🥈', '🥉'][i]} ${n}`).join(' &nbsp; ')}</div>
+        <div class="hint">Secretly pick your racer · waiting on ${left}</div>`;
+    }
+    case 'results': {
+      const order = st.race.racers.filter((r) => r.place).sort((a, b) => a.place - b.place).slice(0, 3);
+      return `<h2>${order.map((r) => `${['🥇', '🥈', '🥉'][r.place - 1]} ${st.cast[r.kind].emoji} ${esc(st.cast[r.kind].name)}`).join(' &nbsp; ')}</h2>
+        ${boardHtml(st)}<button class="start-btn" data-act="next">${st.race_no + 1 < st.race_count ? 'Next race' : 'Final scores'} ▶</button>`;
+    }
+    case 'game_over':
+      return `<h2>${winnerText(st)}</h2><div class="hint">Every ${st.snacks_per_point} leftover snacks was worth a point</div>${boardHtml(st)}<button class="start-btn" data-act="new_game">Play again</button>`;
+  }
+  return '';
+}
+
+// -------------------------------------------------------------- the track
+
+const COLS = 9, STEP = 104, ROW = 112;
+/** Spaces wind back and forth, left to right and then right to left. */
+function spot(i) {
+  const row = Math.floor(i / COLS), k = i % COLS;
+  return [60 + (row % 2 ? COLS - 1 - k : k) * STEP, 56 + row * ROW];
+}
+const SPACE_ICON = { crumb: () => ['🍪', ''], fan: (n) => ['💨', `+${n}`], spill: (n) => ['💦', `−${n}`], cushion: () => ['💤', ''] };
+
+function trackSvg(tokens = '') {
+  const end = st.track.finish;
+  const at = Object.fromEntries(st.track.spaces.map((s) => [s.pos, s]));
+  const all = Array.from({ length: end + 1 }, (_, i) => i);
+  const cells = all.map((i) => {
+    const [x, y] = spot(i);
+    const s = at[i];
+    const [icon, n] = i === end ? ['🏁', ''] : s ? SPACE_ICON[s.kind](s.n) : ['', ''];
+    return `<rect class="cell ${s ? s.kind : ''} ${i === end ? 'end' : ''}" x="${x - 43}" y="${y - 43}" width="86" height="86" rx="16"/>
+      <text class="num" x="${x - 30}" y="${y - 31}">${i || 'GO'}</text>
+      <text class="emoji" x="${n ? x - 15 : x}" y="${y + 23}" font-size="27">${icon}</text><text class="what" x="${x + 20}" y="${y + 24}">${n}</text>`;
+  }).join('');
+  const h = (Math.floor(end / COLS) + 1) * ROW;
+  return `<svg class="track" viewBox="0 0 ${120 + (COLS - 1) * STEP} ${h}"><polyline class="path" points="${all.map((i) => spot(i).join()).join(' ')}"/>${cells}${tokens}</svg>`;
+}
+
+const ownerOf = (r) => (r.owner == null ? { name: 'Stray', color: '#9aa7a2' } : st.players[r.owner]);
+
+function renderRace() {
+  const id = `${st.race_no}:${st.race.racers.map((r) => r.kind).join()}`;
+  if ($('stage')._race !== id || !$('call')) {
+    const tokens = st.race.racers.map((r, i) => `<g class="token" id="tok${i}"><circle r="22" fill="#fffdf3" stroke="${ownerOf(r).color}"/><text class="face emoji">${st.cast[r.kind].emoji}</text></g>`).join('');
+    setHtml($('stage'), `<div class="race"><div class="left">${trackSvg(tokens)}<div class="call" id="call"></div></div><div class="field" id="field"></div></div>`);
+    $('stage')._race = id;
+    placeTokens(playing ? st.race.racers.map(() => 0) : st.race.racers.map((r) => r.pos));
+  }
+  if (!playing) {
+    placeTokens(st.race.racers.map((r) => r.pos));
+    highlight(st.race.current);
+    const cur = st.race.racers[st.race.current];
+    const p = ownerOf(cur);
+    const c = st.cast[cur.kind];
+    setCall(`${c.emoji} ${esc(p.name)}${cur.owner == null ? ` ${esc(c.name)} is up` : st.race.die != null ? ': keep it?' : ', you\'re up!'}`, st.race.die);
+  }
+  setHtml($('field'), st.race.racers.map((r, i) => {
+    const p = ownerOf(r);
+    const tags = [r.place && !playing ? `${ordinal(r.place)}!` : '', r.napping ? '💤' : '', r.fluff ? `fluff +${r.fluff}` : '',
+      r.carry ? `next roll ${r.carry > 0 ? '+' : '−'}${Math.abs(r.carry)}` : ''].filter(Boolean).join(' · ');
+    return `<div class="racer" id="f${i}" style="--c:${p.color}"><span class="emoji">${st.cast[r.kind].emoji}</span>
+      <b>${esc(st.cast[r.kind].name)} <span class="meta">${esc(p.name)}${tags ? ` · ${tags}` : ''}</span></b>
+      <span class="power">${esc(st.cast[r.kind].power)}</span></div>`;
+  }).join(''));
+  if (!playing) highlight(st.race.current);
+}
+
+function setCall(html, die) {
+  $('call').innerHTML = `${die != null ? `<span class="die">${die || '✕'}</span>` : ''}<span>${html}</span>`;
+}
+
+function showEvent(e) {
+  if (!$('call')) return;
+  placeTokens(e.pos);
+  if (e.racer != null) highlight(e.racer);
+  setCall(esc(e.text), e.die);
+}
+
+function highlight(i) {
+  document.querySelectorAll('.token').forEach((t, k) => t.classList.toggle('now', k === i));
+  document.querySelectorAll('.field .racer').forEach((t, k) => t.classList.toggle('now', k === i));
+}
+
+/** Racers sharing a space fan out around it. */
+function placeTokens(pos) {
+  pos.forEach((p, i) => {
+    const el = $(`tok${i}`);
+    if (!el) return;
+    const here = pos.map((q, k) => (q === p ? k : -1)).filter((k) => k >= 0);
+    const k = here.indexOf(i), n = here.length;
+    const [x, y] = spot(p);
+    const a = (2 * Math.PI * k) / n - Math.PI / 2;
+    const d = n === 1 ? 0 : 23;
+    el.style.transform = `translate(${x + d * Math.cos(a)}px, ${y - 6 + d * Math.sin(a)}px) scale(${n === 1 ? 1.15 : n < 4 ? 0.85 : 0.7})`;
+  });
+}
+</script>
+</body>
+</html>
