@@ -127,7 +127,11 @@ button.racer:disabled { background: var(--card); color: var(--text); opacity: 0.
 .token { transition: transform 0.9s cubic-bezier(0.4, 0, 0.3, 1.2); }
 .token circle { stroke-width: 5; }
 .token .face { font-size: 27px; }
-.token.now circle { filter: drop-shadow(0 0 7px var(--accent)); }
+.token .shade { fill: #0b0c11; opacity: 0; transition: opacity 0.4s; }
+.token .zzz { font-size: 22px; opacity: 0; transition: opacity 0.4s; }
+.token.napping .shade { opacity: 0.65; }
+.token.napping .zzz { opacity: 1; }
+.token.now circle:first-child { filter: drop-shadow(0 0 7px var(--accent)); }
 /* A fixed height, so a busy turn never resizes the track. */
 .call { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr); gap: 20px; align-items: center;
   height: clamp(116px, 16vh, 190px); background: var(--card); border-radius: 18px; padding: 8px 24px; font-weight: 700; text-align: left; }
@@ -149,6 +153,8 @@ button.racer:disabled { background: var(--card); color: var(--text); opacity: 0.
 /* Owner and status get their own line, so a new status never resizes the board. */
 .field .racer .meta { display: block; color: var(--c); font-weight: 700; font-size: 0.85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field .racer b { min-width: 0; }
+.field .racer.napping > * { opacity: 0.5; }
+.field .racer.napping .meta::before { content: '💤 Asleep · '; }
 
 .board { display: grid; gap: 8px; width: min(760px, 100%); font-size: clamp(17px, 1.7vw, 25px); }
 .board .row { display: grid; grid-template-columns: 1.6em auto auto 1fr auto auto; gap: 14px; align-items: center; text-align: left;

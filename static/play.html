@@ -206,7 +206,7 @@ function raceHtml(p) {
         <div class="opts">${st.me.options.map((o) => optHtml(o, mine)).join('')}</div></div>`
     : `<div class="note" style="padding:12px">${mine.place ? `You finished ${ordinal(mine.place)}! 🎉<br>` : ''}${esc(curName)}'s turn…</div>`;
   const lines = race.racers.map((r, i) => `<div class="line ${i === race.current ? 'now' : ''}" style="--c:${r.owner == null ? '#9aa7a2' : st.players[r.owner].color}">
-    <span class="emoji">${st.cast[r.kind].emoji}</span><span>${r.owner == null ? 'Stray' : esc(st.players[r.owner].name)}</span>
+    <span class="emoji">${st.cast[r.kind].emoji}</span><span>${r.owner == null ? 'Stray' : esc(st.players[r.owner].name)}${r.napping ? ' 💤' : ''}</span>
     <span class="bar"><i style="width:${(r.pos / st.track.finish) * 100}%"></i></span><span>${r.place ? ordinal(r.place) : `${r.pos}/${st.track.finish}`}</span></div>`).join('');
   return `${top}${racerCard(st, mine.kind)}<div class="card mini">${lines}</div>
     <div class="log">${st.events.slice(-6).reverse().map((e) => `<div>${e.die != null ? dieHtml(e.die) : ''}${eventHtml(st, e)}</div>`).join('')}</div>`;

@@ -112,6 +112,13 @@ pub struct Racer {
     beeped: Vec<usize>,
 }
 
+impl Racer {
+    /// About to miss a turn. Once home, there are none left to miss.
+    pub fn asleep(&self) -> bool {
+        self.napping && self.place.is_none()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Race {
     /// In turn order.
@@ -139,6 +146,9 @@ pub struct Event {
     pub die: Option<i32>,
     /// Everyone's position after it happened.
     pub pos: Vec<i32>,
+    /// Who was asleep after it happened.
+    #[serde(default)]
+    pub napping: Vec<bool>,
     /// Who it moved: (racer, from, to).
     #[serde(default)]
     pub moves: Vec<(usize, i32, i32)>,
@@ -528,12 +538,13 @@ impl Game {
     fn event(&mut self, racer: Option<usize>, die: Option<i32>, text: String) {
         self.seq += 1;
         let pos: Vec<i32> = self.race.iter().flat_map(|r| &r.racers).map(|r| r.pos).collect();
+        let napping = self.race.iter().flat_map(|r| &r.racers).map(Racer::asleep).collect();
         let moves = self.events.last().map_or(vec![], |last| {
             let steps = last.pos.iter().zip(&pos).enumerate();
             steps.filter(|(_, (a, b))| a != b).map(|(i, (&a, &b))| (i, a, b)).collect()
         });
         let (turn, mover) = self.race.as_ref().map_or((0, 0), |r| (r.turns, r.current));
-        self.events.push(Event { seq: self.seq, text, racer, die, pos, moves, turn, mover });
+        self.events.push(Event { seq: self.seq, text, racer, die, pos, napping, moves, turn, mover });
         if self.events.len() > KEEP_EVENTS {
             self.events.remove(0);
         }
@@ -624,9 +635,10 @@ impl Game {
             race.call = None;
             race.rerolls = 0;
             if race.racers[i].napping {
-                race.racers[i].napping = false;
                 let text = format!("{} naps through a turn. Zzz.", self.label(i));
                 self.event(Some(i), None, text);
+                // Still asleep in that event; awake from the next one on.
+                self.race_mut().racers[i].napping = false;
                 i = (i + 1) % n;
                 continue;
             }
@@ -1079,7 +1091,7 @@ impl Game {
         let race = self.race.as_ref().map(|r| {
             json!({
                 "racers": r.racers.iter().map(|x| json!({
-                    "kind": x.kind, "owner": x.owner, "pos": x.pos, "place": x.place, "napping": x.napping,
+                    "kind": x.kind, "owner": x.owner, "pos": x.pos, "place": x.place, "napping": x.asleep(),
                     "fluff": x.fluff, "carry": x.carry,
                 })).collect::<Vec<_>>(),
                 "current": r.current,
@@ -1357,6 +1369,17 @@ mod tests {
         assert_eq!(evs[1].moves, [(0, 0, 5)]);
         assert_eq!((evs[0].turn, evs[0].mover), (evs[1].turn, 0));
         assert!(g.race().turns > evs[1].turn);
+    }
+
+    #[test]
+    fn nappers_stay_asleep_until_their_missed_turn_is_over() {
+        let mut g = race_of(&[Kind::Moth, Kind::HallClock, Kind::LostSock, Kind::RoboVac]);
+        g.race_mut().racers[1].napping = true;
+        g.begin_turn(1);
+        let e = g.events.iter().rev().find(|e| e.text.contains("naps through")).unwrap();
+        assert!(e.napping[1]);
+        assert!(!g.race().racers[1].napping);
+        assert_eq!(g.race().current, 2);
     }
 
     #[test]

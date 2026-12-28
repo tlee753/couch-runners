@@ -174,7 +174,7 @@ const ownerOf = (r) => (r.owner == null ? { name: 'Stray', color: '#9aa7a2' } : 
 function renderRace() {
   const id = `${st.race_no}:${st.race.racers.map((r) => r.kind).join()}`;
   if ($('stage')._race !== id || !$('recap')) {
-    const tokens = st.race.racers.map((r, i) => `<g class="token" id="tok${i}"><circle r="22" fill="#fffdf3" stroke="${ownerOf(r).color}"/><text class="face emoji">${st.cast[r.kind].emoji}</text></g>`).join('');
+    const tokens = st.race.racers.map((r, i) => `<g class="token" id="tok${i}"><circle r="22" fill="#fffdf3" stroke="${ownerOf(r).color}"/><text class="face emoji">${st.cast[r.kind].emoji}</text><circle class="shade" r="24.5"/><text class="zzz emoji" x="17" y="-17">💤</text></g>`).join('');
     setHtml($('stage'), `<div class="race">${trackSvg(tokens)}<div class="field" id="field"></div><div class="call"><div class="up" id="up"></div><div class="recap" id="recap"></div></div></div>`);
     $('stage')._race = id;
     placeTokens(playing ? st.race.racers.map(() => 0) : st.race.racers.map((r) => r.pos));
@@ -190,13 +190,16 @@ function renderRace() {
   }
   setHtml($('field'), st.race.racers.map((r, i) => {
     const p = ownerOf(r);
-    const tags = [r.place && !playing ? `${ordinal(r.place)}!` : '', r.napping ? '💤' : '', r.fluff ? `fluff +${r.fluff}` : '',
+    const tags = [r.place && !playing ? `${ordinal(r.place)}!` : '', r.fluff ? `fluff +${r.fluff}` : '',
       r.carry ? `next roll ${r.carry > 0 ? '+' : '−'}${Math.abs(r.carry)}` : ''].filter(Boolean).join(' · ');
     return `<div class="racer" id="f${i}" style="--c:${p.color}"><span class="emoji">${st.cast[r.kind].emoji}</span>
       <b>${esc(st.cast[r.kind].name)} <span class="meta">${esc(p.name)}${tags ? ` · ${tags}` : ''}</span></b>
       <span class="power">${esc(st.cast[r.kind].power)}</span></div>`;
   }).join(''));
-  if (!playing) highlight(st.race.current);
+  if (!playing) {
+    highlight(st.race.current);
+    setNaps(st.race.racers.map((r) => r.napping));
+  }
 }
 
 /** Left of the panel: whose turn it is. */
@@ -230,6 +233,7 @@ function showEvent(e) {
   if (!$('recap')) return;
   placeTokens(e.pos);
   setTrail(e.moves);
+  setNaps(e.napping);
   if (e.racer != null) highlight(e.racer);
   const r = st.race.racers[e.mover], name = esc(st.cast[r.kind].name);
   if (e.turn) setUp(r, r.owner == null ? `${name} (stray)` : `${esc(ownerOf(r).name)}'s ${name}`);
@@ -239,6 +243,14 @@ function showEvent(e) {
 function highlight(i) {
   document.querySelectorAll('.token').forEach((t, k) => t.classList.toggle('now', k === i));
   document.querySelectorAll('.field .racer').forEach((t, k) => t.classList.toggle('now', k === i));
+}
+
+/** Darken whoever's asleep, on the track and in their card. */
+function setNaps(naps) {
+  st.race.racers.forEach((_, i) => {
+    $(`tok${i}`)?.classList.toggle('napping', !!naps[i]);
+    $(`f${i}`)?.classList.toggle('napping', !!naps[i]);
+  });
 }
 
 /** Racers sharing a space line up in a centered grid: 2 across, or 3 for five or more. */
