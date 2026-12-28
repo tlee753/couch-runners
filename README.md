@@ -17,11 +17,10 @@ through the house. A TV shows the track; everyone plays from their phone.
    reverses each round, so whoever picks last picks twice in a row.
 2. **Line up.** Before each race, everyone secretly picks one of their racers.
    Each racer runs once. The lowest score goes first.
-3. **Race.** On your turn, roll and move. After rolling you can keep it, spend
-   a snack 🍪 to reroll (as often as you have snacks), or use your racer's power.
+3. **Race.** On your turn, roll and move. Some racers' powers give you a choice
+   before or after the roll.
 4. The race ends when three racers are home, or only one is still running.
-   After 4 races, every 3 leftover snacks are worth a point, and the highest
-   score wins. Race wins break ties.
+   After 4 races, the highest score wins. Race wins break ties.
 
 | Race | Room | 1st | 2nd | 3rd |
 |---|---|---|---|---|
@@ -31,10 +30,8 @@ through the house. A TV shows the track; everyone plays from their phone.
 | 4 | Back Porch | 9 | 5 | 2 |
 
 **Spaces** only count when your own move ends on them:
-🍪 crumb: take a snack. 💨 fan: blown forward. 💦 spill: slide back.
+⭐ star: score a point. 💨 fan: blown forward. 💦 spill: slide back.
 💤 cushion: miss your next turn.
-
-**Snacks:** you start with 2, can hold 6, and keep them between races.
 
 **Strays:** with 2 or 3 players, undrafted racers join until there are 4 on
 the track. They play themselves and can take places (and points) from you.

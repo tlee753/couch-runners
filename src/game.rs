@@ -27,10 +27,8 @@ const MAX_NAME: usize = 16;
 const TEAM: usize = TRACKS.len();
 /// Strays join until this many racers are on the track.
 const MIN_FIELD: usize = 4;
-const START_SNACKS: u32 = 2;
-const MAX_SNACKS: u32 = 6;
-/// Leftover snacks per bonus point at the end.
-const SNACKS_PER_POINT: u32 = 3;
+/// Junk Drawer's rerolls per turn.
+const REROLLS: u8 = 2;
 /// A race that somehow drags on is called off after this many turns.
 const MAX_TURNS: u32 = 400;
 const KEEP_EVENTS: usize = 80;
@@ -53,7 +51,6 @@ pub struct Player {
     /// Join order. Seats are shuffled at the start, but the host stays put.
     joined: u32,
     pub score: u32,
-    pub snacks: u32,
     pub wins: u32,
     pub team: Vec<Kind>,
     pub used: Vec<Kind>,
@@ -88,7 +85,7 @@ pub enum Opt {
     Reroll,
     Soak,
     Stretch,
-    Munch,
+    GetUp,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,8 +103,9 @@ pub struct Racer {
     fluff: i32,
     /// Added to the next roll (Houseplant, Rubber Band).
     carry: i32,
-    /// Times vanished (Lost Sock).
-    jumps: u8,
+    /// Uses of a power that runs out (Lost Sock, Couch Potato).
+    #[serde(alias = "jumps")]
+    uses: u8,
     /// Racers this one has already beeped at (Smoke Detector).
     beeped: Vec<usize>,
 }
@@ -121,8 +119,11 @@ pub struct Race {
     pub die: Option<i32>,
     /// Lucky Penny's call: true for odd.
     call: Option<bool>,
+    /// Rerolls taken this turn (Junk Drawer).
+    #[serde(default)]
+    rerolls: u8,
     turns: u32,
-    /// Points handed out, by player; filled in at the end.
+    /// Points won in this race, by player: stars as they're reached, places at the end.
     pub awarded: Vec<u32>,
 }
 
@@ -370,7 +371,6 @@ impl Game {
             color,
             token: token.to_string(),
             score: 0,
-            snacks: 0,
             wins: 0,
             team: vec![],
             used: vec![],
@@ -397,7 +397,6 @@ impl Game {
         for p in &mut self.players {
             p.score = 0;
             p.wins = 0;
-            p.snacks = START_SNACKS;
             p.team.clear();
             p.used.clear();
             p.pick = None;
@@ -496,7 +495,7 @@ impl Game {
                 turns: 0,
                 fluff: 0,
                 carry: 0,
-                jumps: 0,
+                uses: 0,
                 beeped: vec![],
             })
             .collect();
@@ -505,16 +504,13 @@ impl Game {
             current: 0,
             die: None,
             call: None,
+            rerolls: 0,
             turns: 0,
             awarded: vec![0; self.players.len()],
         });
         self.phase = Phase::Race;
         self.events.clear();
         self.event(None, None, format!("On your marks! Race {}: the {}.", self.race_no + 1, self.track().name));
-        if let Some(j) = self.find(Kind::JunkDrawer) {
-            self.gain(j, 3);
-            self.event(Some(j), None, "Junk Drawer rummages up 3 snacks.".into());
-        }
         self.begin_turn(0);
     }
 
@@ -542,27 +538,11 @@ impl Game {
         self.race().racers[i].place.is_none()
     }
 
-    fn snacks(&self, i: usize) -> u32 {
-        self.race().racers[i].owner.map_or(0, |p| self.players[p].snacks)
-    }
-
-    /// Give this racer's player snacks. Strays have no pockets.
-    fn gain(&mut self, i: usize, n: u32) {
+    /// Points won mid-race. Strays don't score.
+    fn score(&mut self, i: usize, n: u32) {
         if let Some(p) = self.race().racers[i].owner {
-            self.players[p].snacks = (self.players[p].snacks + n).min(MAX_SNACKS);
-        }
-    }
-
-    /// Spend a snack; Piggy Bank may catch it.
-    fn spend(&mut self, i: usize) {
-        let owner = self.race().racers[i].owner.expect("strays don't spend snacks");
-        self.players[owner].snacks -= 1;
-        if let Some(pig) = self.find(Kind::PiggyBank)
-            && pig != i
-        {
-            self.gain(pig, 1);
-            self.event(Some(pig), None, "Clink! Piggy Bank keeps the snack.".into());
-            self.shove(pig, 1, "Piggy Bank trots ahead 1.");
+            self.players[p].score += n;
+            self.race_mut().awarded[p] += n;
         }
     }
 
@@ -628,6 +608,7 @@ impl Game {
             race.current = i;
             race.die = None;
             race.call = None;
+            race.rerolls = 0;
             if race.racers[i].napping {
                 race.racers[i].napping = false;
                 let text = format!("{} naps through a turn. Zzz.", self.label(i));
@@ -669,7 +650,7 @@ impl Game {
     fn fixed_move(&self, i: usize) -> Option<i32> {
         let r = &self.race().racers[i];
         match r.kind {
-            Kind::HallClock => Some(if r.turns % 3 == 2 { 7 } else { 5 }),
+            Kind::HallClock => Some(if r.turns % 3 == 2 { 6 } else { 5 }),
             Kind::Toaster if r.turns % 3 == 2 => Some(9),
             _ => None,
         }
@@ -686,18 +667,16 @@ impl Game {
         if race.die.is_none() {
             return match r.kind {
                 Kind::LuckyPenny => vec![Opt::Odd, Opt::Even],
-                Kind::LostSock if r.jumps < 2 && self.next_ahead(i).is_some() => vec![Opt::Roll, Opt::Jump],
+                Kind::LostSock if r.uses < 2 && self.next_ahead(i).is_some() => vec![Opt::Roll, Opt::Jump],
                 _ => vec![Opt::Roll],
             };
         }
         let mut v = vec![Opt::Keep];
-        if self.snacks(i) > 0 {
-            v.push(Opt::Reroll);
-        }
         match r.kind {
+            Kind::JunkDrawer if race.rerolls < REROLLS => v.push(Opt::Reroll),
             Kind::Houseplant if r.carry == 0 => v.push(Opt::Soak),
             Kind::RubberBand if r.carry == 0 => v.push(Opt::Stretch),
-            Kind::CouchPotato if self.snacks(i) > 0 => v.push(Opt::Munch),
+            Kind::CouchPotato if r.uses < 2 => v.push(Opt::GetUp),
             _ => {}
         }
         v
@@ -713,7 +692,7 @@ impl Game {
             Opt::Jump => {
                 let j = self.next_ahead(i).expect("checked by options");
                 let to = self.race().racers[j].pos;
-                self.race_mut().racers[i].jumps += 1;
+                self.race_mut().racers[i].uses += 1;
                 self.place_at(i, to);
                 let text = format!("Lost Sock vanishes… and turns up next to {}!", self.label(j));
                 self.event(Some(i), None, text);
@@ -737,8 +716,8 @@ impl Game {
                 }
             }
             Opt::Reroll => {
-                self.spend(i);
-                self.event(Some(i), None, format!("{who} spends a snack to reroll."));
+                self.race_mut().rerolls += 1;
+                self.event(Some(i), None, format!("{who} rummages for a better roll."));
                 self.roll(i);
             }
             Opt::Soak => {
@@ -747,19 +726,19 @@ impl Game {
                 self.event(Some(i), None, format!("Houseplant soaks it up: +{} next turn.", die + 2));
                 self.end_turn(i);
             }
-            Opt::Keep | Opt::Stretch | Opt::Munch => {
+            Opt::Keep | Opt::Stretch | Opt::GetUp => {
                 let bonus = match opt {
                     Opt::Stretch => 3,
-                    Opt::Munch => 4,
+                    Opt::GetUp => 4,
                     _ => 0,
                 };
-                if opt == Opt::Munch {
-                    self.spend(i);
+                if opt == Opt::GetUp {
+                    self.race_mut().racers[i].uses += 1;
                 }
                 let die = self.race().die.unwrap();
                 self.commit(i, die, bonus);
                 if opt == Opt::Stretch {
-                    self.race_mut().racers[i].carry = -2;
+                    self.race_mut().racers[i].carry = -1;
                 }
             }
         }
@@ -804,7 +783,7 @@ impl Game {
                     r.fluff = (r.fluff + 1).min(3);
                 }
             }
-            Kind::RoboVac | Kind::JunkDrawer | Kind::ThrowPillow => bonus += 1,
+            Kind::RoboVac | Kind::ThrowPillow => bonus += 1,
             Kind::HouseCat if die > 0 => bonus += 1,
             Kind::WindUpDuck => bonus += (3 - r.turns).max(0),
             Kind::Moth => bonus += ahead.min(2),
@@ -850,19 +829,17 @@ impl Game {
             let text = format!("{} runs {}.", self.label(i), plural(to - from, "space"));
             self.event(Some(i), None, text);
             if self.race().racers[i].kind == Kind::RoboVac {
-                let n = (from + 1..to).filter(|&p| self.track().at(p) == Some(Space::Crumb)).count();
+                let n = (from + 1..to).filter(|&p| self.track().at(p) == Some(Space::Star)).count();
                 if n > 0 {
-                    self.gain(i, n as u32);
-                    self.event(Some(i), None, format!("Vroom! Robo Vac sucks up {}.", plural(n as i32, "snack")));
+                    self.score(i, n as u32);
+                    self.event(Some(i), None, format!("Vroom! Robo Vac sucks up {}.", plural(n as i32, "star")));
                 }
             }
             if let Some(m) = self.find(Kind::WelcomeMat)
                 && m != i
                 && (from + 1..to).contains(&self.race().racers[m].pos)
             {
-                self.gain(m, 1);
-                self.event(Some(m), None, format!("{} wipes its feet: a snack for Welcome Mat.", self.label(i)));
-                self.shove(m, 1, "Welcome Mat moves 1.");
+                self.shove(m, 2, &format!("{} wipes its feet: Welcome Mat moves 2.", self.label(i)));
             }
             self.moved(i);
             self.land(i);
@@ -872,7 +849,7 @@ impl Game {
         }
         // Powers that listen for rolls.
         if let Some(d) = die {
-            if (1..=2).contains(&d)
+            if d == 1
                 && let Some(t) = self.find(Kind::Teapot)
                 && t != i
             {
@@ -896,21 +873,23 @@ impl Game {
             && (self.race().racers[s].pos - pos).abs() <= 1
         {
             self.shove(s, 1, &format!("Sticky Note catches {who} and moves 1."));
-            if self.snacks(i) > 0 {
-                let p = self.race().racers[i].owner.unwrap();
-                self.players[p].snacks -= 1;
-                self.gain(s, 1);
-                self.event(Some(s), None, format!("{who} gets stuck and gives Sticky Note a snack."));
-            } else {
-                self.shove(i, -2, &format!("{who} has no snack for Sticky Note and goes back 2."));
+            self.shove(i, -2, &format!("{who} peels loose and goes back 2."));
+            if self.race().racers[i].pos != pos {
                 return;
             }
         }
         let plane = kind == Kind::PaperPlane;
         match self.track().at(pos) {
-            Some(Space::Crumb) if self.race().racers[i].owner.is_some() => {
-                self.gain(i, 1);
-                self.event(Some(i), None, format!("{who} finds a snack."));
+            Some(Space::Star) => {
+                self.score(i, 1);
+                let pts = if self.race().racers[i].owner.is_some() { ": 1 point" } else { "" };
+                self.event(Some(i), None, format!("{who} stops on a star{pts}!"));
+                if let Some(pig) = self.find(Kind::PiggyBank)
+                    && pig != i
+                {
+                    self.score(pig, 1);
+                    self.shove(pig, 3, "Clink! Piggy Bank scores a point too and trots ahead 3.");
+                }
             }
             Some(Space::Fan(n) | Space::Spill(n)) if plane => {
                 self.shove(i, n + 2, &format!("Paper Plane catches the air and glides {}!", n + 2));
@@ -958,7 +937,7 @@ impl Game {
         for (p, place) in results {
             let pts = points.get(place - 1).copied().unwrap_or(0);
             self.players[p].score += pts;
-            self.race_mut().awarded[p] = pts;
+            self.race_mut().awarded[p] += pts;
             if place == 1 {
                 self.players[p].wins += 1;
             }
@@ -973,9 +952,6 @@ impl Game {
             self.race_no += 1;
             self.to_lineup();
         } else {
-            for p in &mut self.players {
-                p.score += p.snacks / SNACKS_PER_POINT;
-            }
             self.race = None;
             self.phase = Phase::GameOver;
         }
@@ -999,10 +975,10 @@ impl Game {
                 Opt::Roll
             };
         };
-        if has(Opt::Reroll) && die <= 2 {
+        if has(Opt::Reroll) && die <= 4 - race.rerolls as i32 {
             Opt::Reroll
-        } else if has(Opt::Munch) {
-            Opt::Munch
+        } else if has(Opt::GetUp) {
+            Opt::GetUp
         } else if has(Opt::Stretch) {
             Opt::Stretch
         } else if has(Opt::Soak) && race.racers[i].pos + die < self.track().finish {
@@ -1074,7 +1050,7 @@ impl Game {
             .enumerate()
             .map(|(i, p)| {
                 json!({
-                    "name": p.name, "color": p.color, "score": p.score, "snacks": p.snacks, "wins": p.wins,
+                    "name": p.name, "color": p.color, "score": p.score, "wins": p.wins,
                     "team": p.team, "used": p.used,
                     // That they've picked is public; what they've picked isn't.
                     "picked": p.pick.is_some(),
@@ -1123,7 +1099,6 @@ impl Game {
             "min_players": MIN_PLAYERS,
             "max_players": MAX_PLAYERS,
             "team_size": TEAM,
-            "snacks_per_point": SNACKS_PER_POINT,
             "market": self.market,
             "race": race,
             "events": self.events,
@@ -1230,7 +1205,6 @@ mod tests {
                         assert_eq!(x.place.is_some(), x.pos == g.track().finish);
                     }
                 }
-                assert!(g.players.iter().all(|p| p.snacks <= MAX_SNACKS));
                 if steps % 40 == 0 {
                     // A save round-trips at any point.
                     let online = g.online.clone();
@@ -1282,14 +1256,51 @@ mod tests {
     }
 
     #[test]
-    fn rerolls_cost_a_snack_and_piggy_bank_keeps_it() {
-        let mut g = race_of(&[Kind::ThrowPillow, Kind::PiggyBank, Kind::Moth, Kind::Teapot]);
-        g.players[0].snacks = 2;
-        g.players[1].snacks = 0;
+    fn junk_drawer_rerolls_twice_a_turn() {
+        let mut g = race_of(&[Kind::JunkDrawer, Kind::ThrowPillow, Kind::Moth, Kind::LostSock]);
         g.choose(Opt::Roll).unwrap();
         g.choose(Opt::Reroll).unwrap();
-        assert_eq!((g.players[0].snacks, g.players[1].snacks), (1, 1));
-        assert_eq!(pos(&g, 1), 1);
+        assert_eq!(g.race().current, 0);
+        // The second reroll stands: nothing left to decide.
+        g.choose(Opt::Reroll).unwrap();
+        assert_eq!(g.race().current, 1);
+        // Nobody else gets to.
+        g.race_mut().die = Some(1);
+        assert_eq!(g.options(), [Opt::Keep]);
+    }
+
+    #[test]
+    fn couch_potato_gets_up_twice_a_race() {
+        let mut g = race_of(&[Kind::CouchPotato, Kind::Moth, Kind::ThrowPillow, Kind::LostSock]);
+        for want in [5, 10] {
+            g.race_mut().current = 0;
+            g.race_mut().die = Some(1);
+            g.choose(Opt::GetUp).unwrap();
+            assert_eq!(pos(&g, 0), want);
+        }
+        g.race_mut().current = 0;
+        g.race_mut().die = Some(1);
+        assert_eq!(g.options(), [Opt::Keep]);
+    }
+
+    #[test]
+    fn stars_score_and_count_toward_the_race() {
+        // Spaces 10 and 16 in the living room are stars.
+        let mut g = race_of(&[Kind::HallClock, Kind::PiggyBank, Kind::RoboVac, Kind::Moth]);
+        g.advance(0, 10, None);
+        assert_eq!(g.players.iter().map(|p| p.score).collect::<Vec<_>>(), [1, 1, 0, 0]);
+        assert_eq!(pos(&g, 1), 3);
+        // Robo Vac scores the ones it passes too, but Piggy Bank only hears stops.
+        g.advance(2, 17, None);
+        assert_eq!(g.players.iter().map(|p| p.score).collect::<Vec<_>>(), [1, 1, 2, 0]);
+        at(&mut g, 0, 30);
+        g.advance(0, 1, None);
+        assert_eq!((g.players[0].score, g.race().awarded[0]), (1, 1));
+        for i in [2, 3] {
+            at(&mut g, i, 30);
+            g.advance(i, 1, None);
+        }
+        assert_eq!((g.players[0].score, g.race().awarded[0]), (6, 6));
     }
 
     #[test]
@@ -1329,7 +1340,7 @@ mod tests {
         g.race_mut().die = Some(4);
         assert!(!g.options().contains(&Opt::Stretch));
         g.choose(Opt::Keep).unwrap();
-        assert_eq!(pos(&g, 0), 9);
+        assert_eq!(pos(&g, 0), 7);
         assert_eq!(g.race().racers[0].carry, 0);
     }
 
@@ -1362,7 +1373,7 @@ mod tests {
     #[test]
     fn smoke_detector_beeps_once_each() {
         let mut g = race_of(&[Kind::HallClock, Kind::SmokeDetector, Kind::Moth, Kind::LostSock]);
-        at(&mut g, 0, 20);
+        at(&mut g, 0, 23);
         g.advance(0, 3, None);
         assert_eq!(pos(&g, 1), 2);
         g.advance(0, 1, None);
@@ -1370,15 +1381,12 @@ mod tests {
     }
 
     #[test]
-    fn sticky_note_takes_a_snack_or_two_steps() {
-        for (snacks, want, note) in [(1, 5, 1), (0, 3, 0)] {
-            let mut g = race_of(&[Kind::HallClock, Kind::StickyNote, Kind::Moth, Kind::LostSock]);
+    fn sticky_note_sends_them_back() {
+        for (kind, want) in [(Kind::HallClock, 3), (Kind::ThrowPillow, 5)] {
+            let mut g = race_of(&[kind, Kind::StickyNote, Kind::Moth, Kind::LostSock]);
             at(&mut g, 1, 5);
-            g.players[0].snacks = snacks;
-            g.players[1].snacks = 0;
             g.advance(0, 5, None);
-            assert_eq!(pos(&g, 0), want);
-            assert_eq!(g.players[1].snacks, note);
+            assert_eq!([pos(&g, 0), pos(&g, 1)], [want, 6]);
         }
     }
 
@@ -1406,9 +1414,6 @@ mod tests {
             deck.shuffle(&mut rand::rng());
             let mut g = race_of(&deck[..4 + n % 3]);
             g.race_no = n % 4;
-            for p in &mut g.players {
-                p.snacks = START_SNACKS + if p.team[0] == Kind::JunkDrawer { 3 } else { 0 };
-            }
             // Fair start: turn order was shuffled away by race_of, so rotate.
             let k = g.race().racers.len();
             g.begin_turn(rand::rng().random_range(0..k));

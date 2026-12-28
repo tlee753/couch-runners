@@ -98,8 +98,7 @@ function boardHtml(st, me = null) {
   const over = st.phase.kind === 'game_over';
   return `<div class="board">${standings(st.players).map((p) => {
     const r = st.race && st.race.racers.find((x) => x.owner === p.i);
-    const bonus = over ? Math.floor(p.snacks / st.snacks_per_point) : 0;
-    const gain = over ? (bonus ? `+${bonus} 🍪` : '') : st.race && st.race.awarded[p.i] ? `+${st.race.awarded[p.i]}` : '';
+    const gain = st.race && st.race.awarded[p.i] ? `+${st.race.awarded[p.i]}` : '';
     return `<div class="row ${p.i === me || (me == null && over && p.rank === 1) ? 'first' : ''}"><span>${p.rank}</span>${avatar(p, 'sm')}
       <span class="emoji">${r ? st.cast[r.kind].emoji : ''}</span><span class="name">${esc(p.name)}</span>
       <span class="gain">${gain}</span><span class="score">${p.score}</span></div>`;

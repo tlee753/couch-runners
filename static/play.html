@@ -110,7 +110,7 @@ function render() {
   const p = st.players[me.index];
   document.title = `Couch Runners: ${p.name}`;
   setHtml($('who'), `${avatar(p)}<span>${esc(p.name)}</span>`);
-  setHtml($('stats'), ph === 'lobby' ? '' : `<span>${p.score} pts</span><span>${p.snacks} 🍪</span>`);
+  setHtml($('stats'), ph === 'lobby' ? '' : `<span>${p.score} pts</span>`);
   setHtml($('body'), bodyHtml(p));
   // The host can move things along from their phone too.
   const others = st.players.some((x, i) => x.waiting && i !== me.index);
@@ -167,10 +167,10 @@ function optHtml(o, r) {
     roll, jump: ['🧦 Vanish', 'Turn up beside the next racer ahead. Twice per race.'],
     odd: ['Call odd', 'and roll'], even: ['Call even', 'and roll'],
     keep: [die ? `Keep the ${die}` : 'Stay put', ''],
-    reroll: ['Reroll', 'Costs 1 🍪'],
+    reroll: ['🗃️ Reroll', 'Up to twice a turn'],
     soak: ['🪴 Soak it up', `Stay here, +${die + 2} next turn`],
-    stretch: ['🪢 Stretch for +3', '−2 on your next roll'],
-    munch: ['🥔 Eat a snack for +4', 'Costs 1 🍪'],
+    stretch: ['🪢 Stretch for +3', '−1 on your next roll'],
+    get_up: ['🥔 Get up for +4', 'Twice per race'],
   }[o];
   return `<button class="${['keep', 'roll', 'odd', 'even'].includes(o) ? '' : 'secondary'}" data-act="choose" data-o="${o}">${text}${sub ? `<small>${sub}</small>` : ''}</button>`;
 }

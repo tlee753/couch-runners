@@ -101,7 +101,7 @@ function render() {
   else setHtml($('stage'), stageHtml());
   setHtml($('strip'), ['draft', 'lineup', 'race'].includes(ph) ? st.players.map((p) => `
     <span class="chip ${p.waiting ? 'waiting' : ''} ${p.connected ? '' : 'off'}">${avatar(p, 'sm')}${esc(p.name)}
-      <span class="muted">${ph === 'draft' ? p.team.map((k) => st.cast[k].emoji).join('') : `${p.score} pts · ${p.snacks} 🍪`}${ph === 'lineup' && p.picked ? ' ✓' : ''}</span></span>`).join('') : '');
+      <span class="muted">${ph === 'draft' ? p.team.map((k) => st.cast[k].emoji).join('') : `${p.score} pts`}${ph === 'lineup' && p.picked ? ' ✓' : ''}</span></span>`).join('') : '');
 }
 
 function stageHtml() {
@@ -116,7 +116,7 @@ function stageHtml() {
             <a class="url" href="${esc(joinUrl)}" target="_blank" rel="noopener">${esc(joinUrl)}</a>
             <div>🧦 Draft ${st.team_size} household oddballs, each with a power</div>
             <div>🏁 Race them through ${st.race_count} rooms, one per race</div>
-            <div>🍪 Spend snacks to reroll</div>
+            <div>⭐ Stop on a star to score a point</div>
             <div class="muted" style="font-size:18px">${st.min_players}–${st.max_players} players</div>
           </div></div>
         <div class="lobby-players">${P.map((p, i) => `<span class="chip" data-act="kick" data-seat="${i}" title="Click to remove">${avatar(p, 'sm')}${esc(p.name)}</span>`).join('') || '<span class="muted">Waiting for players…</span>'}</div>
@@ -139,20 +139,20 @@ function stageHtml() {
         ${boardHtml(st)}<button class="start-btn" data-act="next">${st.race_no + 1 < st.race_count ? 'Next race' : 'Final scores'} ▶</button>`;
     }
     case 'game_over':
-      return `<h2>${winnerText(st)}</h2><div class="hint">Every ${st.snacks_per_point} leftover snacks was worth a point</div>${boardHtml(st)}<button class="start-btn" data-act="new_game">Play again</button>`;
+      return `<h2>${winnerText(st)}</h2>${boardHtml(st)}<button class="start-btn" data-act="new_game">Play again</button>`;
   }
   return '';
 }
 
 // -------------------------------------------------------------- the track
 
-const COLS = 9, STEP = 104, ROW = 112;
-/** Spaces wind back and forth, left to right and then right to left. */
+const ROWS = 4, COLS = 8, STEP = 112; // the same step across and down
+/** Spaces wind back and forth, from GO at the top left to the finish at the bottom left. */
 function spot(i) {
   const row = Math.floor(i / COLS), k = i % COLS;
-  return [60 + (row % 2 ? COLS - 1 - k : k) * STEP, 56 + row * ROW];
+  return [60 + (row % 2 ? COLS - 1 - k : k) * STEP, 56 + row * STEP];
 }
-const SPACE_ICON = { crumb: () => ['🍪', ''], fan: (n) => ['💨', `+${n}`], spill: (n) => ['💦', `−${n}`], cushion: () => ['💤', ''] };
+const SPACE_ICON = { star: () => ['⭐', ''], fan: (n) => ['💨', `+${n}`], spill: (n) => ['💦', `−${n}`], cushion: () => ['💤', ''] };
 
 function trackSvg(tokens = '') {
   const end = st.track.finish;
@@ -163,11 +163,10 @@ function trackSvg(tokens = '') {
     const s = at[i];
     const [icon, n] = i === end ? ['🏁', ''] : s ? SPACE_ICON[s.kind](s.n) : ['', ''];
     return `<rect class="cell ${s ? s.kind : ''} ${i === end ? 'end' : ''}" x="${x - 43}" y="${y - 43}" width="86" height="86" rx="16"/>
-      <text class="num" x="${x - 30}" y="${y - 31}">${i || 'GO'}</text>
+      <text class="num ${i === 0 || i === end ? 'word' : ''}" x="${x}" y="${y}">${i === 0 ? 'GO' : i === end ? 'FIN' : i}</text>
       <text class="emoji" x="${n ? x - 15 : x}" y="${y + 23}" font-size="27">${icon}</text><text class="what" x="${x + 20}" y="${y + 24}">${n}</text>`;
   }).join('');
-  const h = (Math.floor(end / COLS) + 1) * ROW;
-  return `<svg class="track" viewBox="0 0 ${120 + (COLS - 1) * STEP} ${h}"><polyline class="path" points="${all.map((i) => spot(i).join()).join(' ')}"/>${cells}${tokens}</svg>`;
+  return `<svg class="track" viewBox="0 0 ${120 + (COLS - 1) * STEP} ${ROWS * STEP}"><polyline class="path" points="${all.map((i) => spot(i).join()).join(' ')}"/>${cells}${tokens}</svg>`;
 }
 
 const ownerOf = (r) => (r.owner == null ? { name: 'Stray', color: '#9aa7a2' } : st.players[r.owner]);
@@ -176,7 +175,7 @@ function renderRace() {
   const id = `${st.race_no}:${st.race.racers.map((r) => r.kind).join()}`;
   if ($('stage')._race !== id || !$('call')) {
     const tokens = st.race.racers.map((r, i) => `<g class="token" id="tok${i}"><circle r="22" fill="#fffdf3" stroke="${ownerOf(r).color}"/><text class="face emoji">${st.cast[r.kind].emoji}</text></g>`).join('');
-    setHtml($('stage'), `<div class="race"><div class="left">${trackSvg(tokens)}<div class="call" id="call"></div></div><div class="field" id="field"></div></div>`);
+    setHtml($('stage'), `<div class="race">${trackSvg(tokens)}<div class="field" id="field"></div><div class="call" id="call"></div></div>`);
     $('stage')._race = id;
     placeTokens(playing ? st.race.racers.map(() => 0) : st.race.racers.map((r) => r.pos));
   }
@@ -215,17 +214,24 @@ function highlight(i) {
   document.querySelectorAll('.field .racer').forEach((t, k) => t.classList.toggle('now', k === i));
 }
 
-/** Racers sharing a space fan out around it. */
+/** Racers sharing a space line up in a centered grid: 2 across, or 3 for five or more. */
 function placeTokens(pos) {
   pos.forEach((p, i) => {
     const el = $(`tok${i}`);
     if (!el) return;
     const here = pos.map((q, k) => (q === p ? k : -1)).filter((k) => k >= 0);
     const k = here.indexOf(i), n = here.length;
-    const [x, y] = spot(p);
-    const a = (2 * Math.PI * k) / n - Math.PI / 2;
-    const d = n === 1 ? 0 : 23;
-    el.style.transform = `translate(${x + d * Math.cos(a)}px, ${y - 6 + d * Math.sin(a)}px) scale(${n === 1 ? 1.15 : n < 4 ? 0.85 : 0.7})`;
+    let [x, y] = spot(p), scale = 1.15;
+    if (n === 1) y -= 6; // leaves the space's icon showing
+    else {
+      const across = n > 4 ? 3 : 2, gap = n > 4 ? 27 : 40;
+      const row = Math.floor(k / across), rows = Math.ceil(n / across);
+      const inRow = Math.min(across, n - row * across);
+      x += (k % across - (inRow - 1) / 2) * gap;
+      y += (row - (rows - 1) / 2) * gap;
+      scale = n > 4 ? 0.52 : 0.76;
+    }
+    el.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
   });
 }
 </script>

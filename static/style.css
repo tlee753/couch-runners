@@ -1,19 +1,19 @@
 @font-face { font-family: 'Lexend'; src: url('/lexend.ttf') format('truetype'); font-weight: 100 900; font-display: swap; }
 /* Themes: dark is the default; <html data-theme="light"> switches. */
 :root {
-  --bg: #10211f; --bg2: #1b3833; --card: #1e3a36; --card2: #29504a; --line: #3b6a62;
-  --text: #f3f7ee; --text2: #c4d8cd; --muted: #8fb0a5; --strong: #fff;
+  --bg: #07080b; --bg2: #10121a; --card: #191c26; --card2: #282d3c; --line: #3a4052;
+  --text: #f4f5f8; --text2: #c6cad6; --muted: #959bad; --strong: #fff;
   --accent: #ffb545; --accent-ink: #2a1a05; --good: #7be08a; --bad: #ff5d5d;
-  --btn2-bg: #2b514b; --btn2-fg: #fff; --dis-bg: #24423d; --dis-fg: #6f9087;
-  --floor: #6b4a32; --floor2: #7a563b; --floor-ink: #f7e6d0; --lane: #54392699;
+  --btn2-bg: #282d3c; --btn2-fg: #fff; --dis-bg: #1e212c; --dis-fg: #757b8d;
+  --floor: #262a37; --floor2: #3a4052; --floor-ink: #eef0f6; --lane: #171a23;
   color-scheme: dark;
 }
 [data-theme="light"] {
-  --bg: #eef5ea; --bg2: #d8ead9; --card: #ffffff; --card2: #e2efe2; --line: #b9d3c1;
-  --text: #17302b; --text2: #3c5a52; --muted: #66857b; --strong: #000;
+  --bg: #eef0f5; --bg2: #dfe3ec; --card: #ffffff; --card2: #e4e8f1; --line: #bcc3d2;
+  --text: #1b1f2a; --text2: #454c5e; --muted: #666e82; --strong: #000;
   --accent: #ffa51f; --accent-ink: #2a1a05; --good: #1f8a3b; --bad: #d93636;
-  --btn2-bg: #d3e6d8; --btn2-fg: #17302b; --dis-bg: #e2ebe3; --dis-fg: #9ab3a8;
-  --floor: #e2c39d; --floor2: #edd3b1; --floor-ink: #4a321d; --lane: #cba87d99;
+  --btn2-bg: #d3d9e6; --btn2-fg: #1b1f2a; --dis-bg: #e1e4eb; --dis-fg: #969daf;
+  --floor: #ffffff; --floor2: #bcc3d2; --floor-ink: #1b1f2a; --lane: #d0d6e2;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
@@ -108,17 +108,19 @@ button.racer:disabled { background: var(--card); color: var(--text); opacity: 0.
 .market { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 9px; width: 100%; }
 .market .racer { font-size: clamp(13px, 1.05vw, 17px); padding: 7px 12px; }
 
-/* The race: track and commentary, with the racers alongside. */
-.race { display: grid; grid-template-columns: 1fr minmax(300px, 25vw); gap: 18px; width: 100%; height: 100%; min-height: 0; }
-.race .left { display: flex; flex-direction: column; min-height: 0; gap: 10px; }
+/* The race: track, then the racers in a row, then commentary. */
+.race { display: flex; flex-direction: column; gap: 12px; width: 100%; height: 100%; min-height: 0; }
 .track { flex: 1; min-height: 0; width: 100%; }
 .track .path { fill: none; stroke: var(--lane); stroke-width: 74; stroke-linejoin: round; stroke-linecap: round; }
 .track .cell { fill: var(--floor); stroke: var(--floor2); stroke-width: 3; }
-.track .cell.crumb { fill: #b98528; } .track .cell.fan { fill: #2f86a8; }
+.track .cell.star { fill: #2f86a8; } .track .cell.fan { fill: #2f8f4e; }
 .track .cell.spill { fill: #b3483a; } .track .cell.cushion { fill: #7c55a5; }
 .track .cell.end { fill: var(--accent); }
 .track text { text-anchor: middle; dominant-baseline: central; font-family: inherit; }
-.track .num { font-size: 12px; fill: var(--floor-ink); opacity: 0.6; }
+/* Big faint numbers, as each tile's background. */
+.track .num { font-size: 52px; font-weight: 900; fill: var(--floor-ink); opacity: 0.22; }
+.track .num.word { font-size: 40px; }
+.track .cell.end + .num { font-size: 32px; fill: var(--accent-ink); }
 .track .what { font-size: 20px; font-weight: 800; fill: #fff; }
 .token { transition: transform 0.55s cubic-bezier(0.4, 0, 0.3, 1.2); }
 .token circle { stroke-width: 5; }
@@ -129,10 +131,12 @@ button.racer:disabled { background: var(--card); color: var(--text); opacity: 0.
 .die { flex: none; width: 56px; height: 56px; border-radius: 12px; background: #fffdf3; color: #1a1a2e; display: inline-flex;
   align-items: center; justify-content: center; font-weight: 900; font-size: 34px; animation: tumble 0.35s ease-out; }
 @keyframes tumble { from { transform: rotate(-200deg) scale(0.4); } }
-.field { display: flex; flex-direction: column; gap: 7px; overflow: auto; min-height: 0; justify-content: center; }
-.field .racer { font-size: clamp(12px, 1vw, 16px); padding: 7px 12px; border-left: 7px solid var(--c); }
+.field { flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+.field .racer { align-content: center; font-size: clamp(12px, 1vw, 16px); padding: 7px 12px; border-left: 7px solid var(--c); }
 .field .racer.now { border-color: var(--accent); border-left-color: var(--c); background: var(--card2); }
-.field .racer .meta { color: var(--c); font-weight: 700; font-size: 0.85em; }
+/* Owner and status get their own line, so a new status never resizes the board. */
+.field .racer .meta { display: block; color: var(--c); font-weight: 700; font-size: 0.85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field .racer b { min-width: 0; }
 
 .board { display: grid; gap: 8px; width: min(760px, 100%); font-size: clamp(17px, 1.7vw, 25px); }
 .board .row { display: grid; grid-template-columns: 1.6em auto auto 1fr auto auto; gap: 14px; align-items: center; text-align: left;
@@ -179,7 +183,8 @@ button.racer:disabled { background: var(--card); color: var(--text); opacity: 0.
 @media (max-width: 800px) {
   .tv { height: auto; min-height: 100vh; overflow: visible; }
   .tv .top, .join-box { flex-wrap: wrap; justify-content: center; }
-  .race { grid-template-columns: 1fr; height: auto; }
+  .race { height: auto; }
+  .field { grid-auto-flow: row; }
   .steps .url { font-size: 18px; word-break: break-all; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
