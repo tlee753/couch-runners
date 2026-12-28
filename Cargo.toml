@@ -6,7 +6,6 @@ description = "Couch Runners as a single-player desktop game"
 license = "GPL-3.0-only"
 
 [dependencies]
-dirs = "6"
 iced = { version = "0.14", features = ["canvas"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }

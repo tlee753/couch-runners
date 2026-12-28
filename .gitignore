@@ -25,6 +25,7 @@ rustc-ice-*.txt
 
 # Couch Runners saved games
 couch-runners-save.json*
+couch-runners-iced-save.json*
 
 # Release builds
 dist/

@@ -32,9 +32,9 @@ fill the track up to 4 racers. They can take places (and points) from you.
 | 1, 2 | pick a choice by number |
 | S | skip ahead to your next decision |
 
-The game saves after every move and picks up where you left off, in your
-system's app data folder (`~/Library/Application Support/couch-runners-iced` on a
-Mac). Use another file with `SAVE_FILE=other.json`.
+The game saves to `couch-runners-iced-save.json` (in the folder you run from)
+after every move and picks up where you left off. Use another file with
+`SAVE_FILE=other.json`.
 
 ## Code
 

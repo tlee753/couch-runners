@@ -32,11 +32,9 @@ struct Saved<'a> {
     game: Option<&'a Game>,
 }
 
-/// `SAVE_FILE`, or the usual place for app data.
+/// `SAVE_FILE`, or a file in the folder you run from.
 pub fn path() -> PathBuf {
-    std::env::var_os("SAVE_FILE").map(PathBuf::from).unwrap_or_else(|| {
-        dirs::data_dir().unwrap_or_else(|| ".".into()).join("couch-runners-iced").join("save.json")
-    })
+    std::env::var_os("SAVE_FILE").unwrap_or_else(|| "couch-runners-iced-save.json".into()).into()
 }
 
 pub fn load(path: &Path) -> (Prefs, Option<Game>) {
