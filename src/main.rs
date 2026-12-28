@@ -1,318 +1,439 @@
-// Release builds on Windows run without a console window; the tray icon is the UI.
+// Release builds on Windows run without a console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod board;
 mod game;
+mod playback;
 mod racers;
+mod save;
+mod style;
 mod tracks;
-#[cfg(windows)]
-mod windows;
+mod views;
 
-use axum::{
-    Router,
-    extract::{
-        Query, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
-    },
-    http::header,
-    response::{Html, IntoResponse},
-    routing::get,
-};
-use futures_util::{SinkExt, StreamExt};
-use serde::Deserialize;
-use serde_json::json;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::watch;
+use game::{Game, MAX_OPPONENTS, Opt, Phase};
+use iced::keyboard::{self, Key, key::Named};
+use iced::time::{Duration, Instant};
+use iced::{Size, Subscription, Theme, window};
+use playback::Playback;
+use racers::Kind;
+use save::Prefs;
+use std::path::PathBuf;
 
-struct AppState {
-    game: Mutex<game::Game>,
-    /// Bumped after every state change; each socket re-sends its view.
-    version: watch::Sender<u64>,
-    join_url: String,
-}
+const MAX_NAME: usize = 16;
+const SIZE: Size = Size::new(1280.0, 880.0);
+const MIN_SIZE: Size = Size::new(1160.0, 760.0);
+/// How long each event stays up.
+const SPEEDS: [(&str, u64); 3] = [("Relaxed", 1400), ("Normal", 850), ("Fast", 350)];
 
-impl AppState {
-    fn changed(&self) {
-        self.version.send_modify(|v| *v += 1);
-    }
-}
-
-/// Where the server listens and saves, read from the environment.
-pub struct Config {
-    pub port: u16,
-    pub ip: String,
-    pub save_path: PathBuf,
-}
-
-impl Config {
-    fn from_env() -> Self {
-        let port = std::env::var("PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(3500);
-        let ip = local_ip_address::local_ip()
-            .map(|i| i.to_string())
-            .unwrap_or_else(|_| "localhost".into());
-        let save_path = PathBuf::from(
-            std::env::var("SAVE_FILE").unwrap_or_else(|_| "couch-runners-save.json".into()),
-        );
-        Config { port, ip, save_path }
-    }
-    pub fn table_url(&self) -> String {
-        format!("http://{}:{}/", self.ip, self.port)
-    }
-    pub fn join_url(&self) -> String {
-        format!("http://{}:{}/play", self.ip, self.port)
-    }
-}
-
-fn main() {
-    let cfg = Config::from_env();
-    #[cfg(windows)]
-    windows::run(cfg);
-    #[cfg(not(windows))]
-    {
-        let rt = tokio::runtime::Runtime::new().expect("failed to start the async runtime");
-        if let Err(e) = rt.block_on(serve(cfg, shutdown_signal(), || {})) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-    }
-}
-
-/// Run the game server until `shutdown` resolves, then save. `on_ready` runs
-/// once the port is bound.
-pub async fn serve(
-    cfg: Config,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-    on_ready: impl FnOnce(),
-) -> Result<(), String> {
-    let Config { port, ref ip, ref save_path } = cfg;
-    let save_path = save_path.clone();
-    let join_url = cfg.join_url();
-    let game = load_game(&save_path);
-
-    let state = Arc::new(AppState {
-        game: Mutex::new(game),
-        version: watch::channel(0).0,
-        join_url: join_url.clone(),
-    });
-
-    tokio::spawn(autosave(state.clone(), save_path.clone()));
-    tokio::spawn(timers(state.clone()));
-
-    let app = Router::new()
-        .route("/", get(|| async { Html(include_str!("../static/table.html")) }))
-        .route("/play", get(|| async { Html(include_str!("../static/play.html")) }))
-        .route("/common.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../static/common.js"))
-        }))
-        .route("/style.css", get(|| async {
-            ([(header::CONTENT_TYPE, "text/css")], include_str!("../static/style.css"))
-        }))
-        .route("/lexend.ttf", get(|| async {
-            (
-                [(header::CONTENT_TYPE, "font/ttf"), (header::CACHE_CONTROL, "public, max-age=604800")],
-                include_bytes!("../static/lexend.ttf").as_slice(),
-            )
-        }))
-        .route("/favicon.ico", get(|| async {
-            (
-                [(header::CONTENT_TYPE, "image/x-icon"), (header::CACHE_CONTROL, "public, max-age=604800")],
-                include_bytes!("../assets/couch-runners.ico").as_slice(),
-            )
-        }))
-        .route("/qr.svg", get(qr))
-        .route("/info", get(info))
-        .route("/ws", get(ws_handler))
-        .with_state(state.clone());
-
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
-        .await
-        .map_err(|e| format!("Couldn't use port {port}: {e}. Is Couch Runners already running?"))?;
-    println!("Couch Runners is running.");
-    println!("  Table (TV/tablet): http://{ip}:{port}/");
-    println!("  Players join at:   {join_url}");
-    println!("  Saving to:         {}", save_path.display());
-    on_ready();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(|e| format!("Server error: {e}"))?;
-
-    // Final save so nothing from the last second is lost.
-    let json = serde_json::to_string(&*state.game.lock().unwrap()).unwrap();
-    match write_save(&save_path, &json) {
-        Ok(()) => println!("Game saved. Run again to pick up where you left off."),
-        Err(e) => eprintln!("Couldn't save the game: {e}"),
-    }
-    Ok(())
-}
-
-/// Resume the saved game if there is one; otherwise start fresh.
-fn load_game(path: &Path) -> game::Game {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return game::Game::new();
-    };
-    match serde_json::from_str::<game::Game>(&text) {
-        Ok(mut g) => {
-            println!("Resumed saved game from {}", path.display());
-            g.resume_after_load(now_ms());
-            g
-        }
-        Err(e) => {
-            // Keep the unreadable file instead of overwriting it.
-            let bad = path.with_extension("json.bad");
-            let _ = std::fs::rename(path, &bad);
-            eprintln!("Couldn't read {} ({e}); moved it to {} and started fresh.", path.display(), bad.display());
-            game::Game::new()
-        }
-    }
-}
-
-/// Write to a temp file then rename, so a crash mid-write can't corrupt the save.
-fn write_save(path: &Path, json: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path)
-}
-
-/// Save shortly after every state change.
-async fn autosave(st: Arc<AppState>, path: PathBuf) {
-    let mut version = st.version.subscribe();
-    let mut last = String::new();
-    while version.changed().await.is_ok() {
-        // Let bursts of changes settle into one write.
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        version.borrow_and_update();
-        let json = serde_json::to_string(&*st.game.lock().unwrap()).unwrap();
-        if json == last {
-            continue; // e.g. a phone connecting: nothing saved changed
-        }
-        let (p, j) = (path.clone(), json.clone());
-        match tokio::task::spawn_blocking(move || write_save(&p, &j)).await {
-            Ok(Ok(())) => last = json,
-            Ok(Err(e)) => eprintln!("Autosave failed: {e}"),
-            Err(e) => eprintln!("Autosave task failed: {e}"),
-        }
-    }
-}
-
-/// Milliseconds since the Unix epoch.
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-/// Run out timers and move the game on when everyone's done.
-async fn timers(st: Arc<AppState>) {
-    let mut every = tokio::time::interval(Duration::from_millis(200));
-    loop {
-        every.tick().await;
-        if st.game.lock().unwrap().tick(now_ms()) {
-            st.changed();
-        }
-    }
-}
-
-async fn qr(State(st): State<Arc<AppState>>) -> impl IntoResponse {
-    let svg = qrcode::QrCode::new(st.join_url.as_bytes())
-        .map(|c| {
-            c.render::<qrcode::render::svg::Color>()
-                .min_dimensions(256, 256)
-                .build()
+pub fn main() -> iced::Result {
+    iced::application(|| App::load(save::path()), App::update, App::view)
+        .title("Couch Runners")
+        .settings(settings())
+        .subscription(App::subscription)
+        .theme(App::theme)
+        .window(window::Settings {
+            size: SIZE,
+            min_size: Some(MIN_SIZE),
+            ..Default::default()
         })
-        .unwrap_or_default();
-    ([(header::CONTENT_TYPE, "image/svg+xml")], svg)
+        .run()
 }
 
-async fn info(State(st): State<Arc<AppState>>) -> impl IntoResponse {
-    axum::Json(json!({ "join_url": st.join_url }))
+fn settings() -> iced::Settings {
+    iced::Settings {
+        fonts: style::FONTS.map(Into::into).to_vec(),
+        default_font: style::FONT,
+        antialiasing: true,
+        ..Default::default()
+    }
 }
 
-#[derive(Deserialize)]
-struct WsQuery {
-    token: Option<String>,
+pub struct App {
+    prefs: Prefs,
+    game: Option<Game>,
+    play: Option<Playback>,
+    /// As of the last frame or click.
+    now: Instant,
+    /// Asking whether to abandon the game.
+    leaving: bool,
+    notice: Option<String>,
+    path: PathBuf,
 }
 
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    Query(q): Query<WsQuery>,
-    State(st): State<Arc<AppState>>,
-) -> impl IntoResponse {
-    let token = q.token.filter(|t| !t.is_empty());
-    ws.on_upgrade(move |socket| handle_socket(socket, token, st))
+#[derive(Debug, Clone)]
+pub enum Message {
+    Name(String),
+    Color(usize),
+    Opponents(usize),
+    Start,
+    Draft(Kind),
+    Pick(Kind),
+    Choose(Opt),
+    Next,
+    /// Jump ahead to your next decision, or the end of the race.
+    Skip,
+    Speed,
+    ToggleTheme,
+    Leave,
+    Stay,
+    /// Back to the start screen, dropping the game.
+    Quit,
+    Frame(Instant),
+    Key(keyboard::Event),
 }
 
-async fn handle_socket(socket: WebSocket, token: Option<String>, st: Arc<AppState>) {
-    let (mut sink, mut stream) = socket.split();
-    let mut version = st.version.subscribe();
+/// What's on screen, which can lag behind the game while events play.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Screen {
+    Setup,
+    Draft,
+    Lineup,
+    Race,
+    Results,
+    GameOver,
+}
 
-    if let Some(t) = &token {
-        st.game.lock().unwrap().set_online(t, 1);
-        st.changed();
+impl App {
+    fn load(path: PathBuf) -> Self {
+        let (mut prefs, game) = save::load(&path);
+        prefs.speed = prefs.speed.min(SPEEDS.len() - 1);
+        prefs.color = prefs.color.min(game::COLORS - 1);
+        prefs.opponents = prefs.opponents.clamp(1, MAX_OPPONENTS);
+        let now = Instant::now();
+        let play = game.as_ref().map(|g| Playback::caught_up(g, now));
+        App { prefs, game, play, now, leaving: false, notice: None, path }
     }
 
-    let view = |st: &AppState| st.game.lock().unwrap().view(token.as_deref(), now_ms()).to_string();
+    fn theme(&self) -> Theme {
+        style::Pal::new(self.prefs.dark).theme()
+    }
 
-    if sink.send(Message::Text(view(&st).into())).await.is_ok() {
-        loop {
-            tokio::select! {
-                incoming = stream.next() => match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        let result = match serde_json::from_str::<game::Action>(&text) {
-                            Ok(action) => st.game.lock().unwrap().apply(token.as_deref(), action, now_ms()),
-                            Err(e) => Err(format!("Bad message: {e}")),
-                        };
-                        match result {
-                            Ok(()) => st.changed(),
-                            Err(message) => {
-                                let msg = json!({ "type": "error", "message": message });
-                                if sink.send(Message::Text(msg.to_string().into())).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                    Some(Ok(_)) => {}
-                },
-                changed = version.changed() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                    version.borrow_and_update();
-                    if sink.send(Message::Text(view(&st).into())).await.is_err() {
-                        break;
-                    }
+    fn screen(&self) -> Screen {
+        let (Some(g), Some(play)) = (&self.game, &self.play) else { return Screen::Setup };
+        match g.phase {
+            Phase::Draft { .. } => Screen::Draft,
+            Phase::Lineup => Screen::Lineup,
+            Phase::Results if play.all_shown(g) && play.resting(self.now) => Screen::Results,
+            Phase::Race | Phase::Results => Screen::Race,
+            Phase::GameOver => Screen::GameOver,
+        }
+    }
+
+    /// The race is waiting on you, and the screen has caught up.
+    fn my_move(&self) -> bool {
+        let (Some(g), Some(play)) = (&self.game, &self.play) else { return false };
+        g.phase == Phase::Race && !g.bot_is_up() && play.all_shown(g)
+    }
+
+    /// Something's moving, or about to.
+    fn busy(&self) -> bool {
+        let (Some(g), Some(play)) = (&self.game, &self.play) else { return false };
+        g.bot_is_up() || !play.all_shown(g) || !play.resting(self.now)
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let keys = keyboard::listen().map(Message::Key);
+        if self.busy() { Subscription::batch([keys, window::frames().map(Message::Frame)]) } else { keys }
+    }
+
+    fn update(&mut self, message: Message) {
+        self.update_at(message, Instant::now());
+    }
+
+    fn update_at(&mut self, message: Message, now: Instant) {
+        self.now = now;
+        let message = match message {
+            Message::Key(event) => match self.shortcut(event) {
+                Some(m) => m,
+                None => return,
+            },
+            m => m,
+        };
+        if !matches!(message, Message::Frame(_)) {
+            self.notice = None;
+        }
+        match message {
+            Message::Name(n) => self.prefs.name = n.chars().take(MAX_NAME).collect(),
+            Message::Color(c) => self.prefs.color = c,
+            Message::Opponents(n) => self.prefs.opponents = n,
+            Message::Start => {
+                let name = self.prefs.name.trim();
+                let g = Game::new(if name.is_empty() { "You" } else { name }, self.prefs.color, self.prefs.opponents);
+                let mut play = Playback::caught_up(&g, now);
+                play.wait(now, Duration::from_millis(600));
+                (self.game, self.play) = (Some(g), Some(play));
+            }
+            Message::Draft(k) => self.play_my(|g| g.draft(k)),
+            Message::Pick(k) => self.play_my(|g| g.pick(k)),
+            Message::Choose(opt) => {
+                if self.my_move() {
+                    self.play_my(|g| g.choose(opt));
+                }
+            }
+            Message::Next => {
+                if self.screen() == Screen::Results {
+                    self.play_my(Game::next);
+                }
+            }
+            Message::Skip => self.skip(),
+            Message::Speed => self.prefs.speed = (self.prefs.speed + 1) % SPEEDS.len(),
+            Message::ToggleTheme => self.prefs.dark = !self.prefs.dark,
+            Message::Leave => self.leaving = true,
+            Message::Stay => self.leaving = false,
+            Message::Quit => {
+                self.leaving = false;
+                (self.game, self.play) = (None, None);
+            }
+            Message::Frame(_) => {
+                if !self.step() {
+                    return; // nothing new to save
+                }
+            }
+            Message::Key(_) => unreachable!("turned into another message above"),
+        }
+        self.save();
+    }
+
+    /// Something you did. Whatever comes of it starts showing right away.
+    fn play_my(&mut self, action: impl FnOnce(&mut Game) -> Result<(), String>) {
+        let (Some(g), Some(play)) = (&mut self.game, &mut self.play) else { return };
+        match action(g) {
+            Err(e) => self.notice = Some(e),
+            Ok(()) => {
+                let pace = Duration::from_millis(SPEEDS[self.prefs.speed].1);
+                if !play.show_next(g, self.now, pace) {
+                    play.wait(self.now, pace.mul_f32(0.6));
                 }
             }
         }
     }
 
-    if let Some(t) = &token {
-        st.game.lock().unwrap().set_online(t, -1);
-        st.changed();
+    /// Show the next event or make the next bot move, once it's time.
+    /// Returns whether the game changed.
+    fn step(&mut self) -> bool {
+        let (Some(g), Some(play)) = (&mut self.game, &mut self.play) else { return false };
+        // Abandoning? Hold everything until that's settled.
+        if self.leaving || !play.resting(self.now) {
+            return false;
+        }
+        let pace = Duration::from_millis(SPEEDS[self.prefs.speed].1);
+        if play.show_next(g, self.now, pace) || !g.bot_is_up() {
+            return false;
+        }
+        g.bot_move();
+        if !play.show_next(g, self.now, pace) {
+            play.wait(self.now, pace.mul_f32(0.6));
+        }
+        true
+    }
+
+    fn skip(&mut self) {
+        let Some(g) = &mut self.game else { return };
+        while g.bot_is_up() {
+            g.bot_move();
+        }
+        self.play = Some(Playback::caught_up(g, self.now));
+    }
+
+    /// What a key press means right now.
+    fn shortcut(&self, event: keyboard::Event) -> Option<Message> {
+        let keyboard::Event::KeyPressed { key, repeat: false, modifiers, .. } = event else { return None };
+        if modifiers.command() || modifiers.control() || modifiers.alt() {
+            return None;
+        }
+        let screen = self.screen();
+        if self.leaving || screen == Screen::Setup {
+            return (self.leaving && key == Key::Named(Named::Escape)).then_some(Message::Stay);
+        }
+        let nth = match key.as_ref() {
+            Key::Named(Named::Space | Named::Enter) => 0,
+            Key::Character("s" | "S") => return self.busy().then_some(Message::Skip),
+            Key::Character(c) => c.parse::<usize>().ok()?.checked_sub(1)?,
+            _ => return None,
+        };
+        match screen {
+            Screen::Race if self.my_move() => {
+                self.game.as_ref()?.options().get(nth).copied().map(Message::Choose)
+            }
+            Screen::Results if nth == 0 => Some(Message::Next),
+            _ => None,
+        }
+    }
+
+    fn save(&mut self) {
+        if let Err(e) = save::store(&self.path, &self.prefs, self.game.as_ref()) {
+            self.notice = Some(format!("Couldn't save the game: {e}"));
+        }
     }
 }
 
-/// Ctrl-C (and SIGTERM on Unix).
-pub async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("failed to listen for SIGTERM");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_test::Simulator;
+    use iced_test::simulator::tap_key;
+
+    fn app(file: &str) -> App {
+        let path = std::env::temp_dir().join(format!("magic-athlete-test-{}-{file}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        App::load(path)
+    }
+
+    fn ui(app: &App, size: Size) -> Simulator<'_, Message> {
+        Simulator::with_size(settings(), size, app.view())
+    }
+
+    /// Click something by its label, for real, and let the app handle it.
+    fn click(app: &mut App, label: &str, now: Instant) {
+        let mut ui = ui(app, SIZE);
+        ui.click(label).unwrap_or_else(|e| panic!("can't click {label}: {e:?}"));
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert!(!messages.is_empty(), "{label} did nothing");
+        messages.into_iter().for_each(|m| app.update_at(m, now));
+    }
+
+    fn press(app: &mut App, key: Key, now: Instant) {
+        for e in tap_key(key, None) {
+            if let iced::Event::Keyboard(e) = e {
+                app.update_at(Message::Key(e), now);
+            }
         }
     }
-    #[cfg(not(unix))]
-    {
-        // With no console (Windows tray build) this can fail; then just wait
-        // for the tray's Quit instead of shutting down straight away.
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
+
+    /// Play through the real screens; `see` gets a look before every step.
+    fn play(app: &mut App, opponents: usize, mut see: impl FnMut(&App)) {
+        let mut now = Instant::now();
+        app.prefs.opponents = opponents;
+        click(app, "Start game", now);
+        for _ in 0..200_000 {
+            now += Duration::from_millis(40);
+            app.now = now;
+            see(app);
+            match app.screen() {
+                Screen::GameOver => return,
+                Screen::Draft if !app.game.as_ref().unwrap().bot_is_up() => {
+                    let k = app.game.as_ref().unwrap().market[0];
+                    click(app, k.name(), now);
+                }
+                Screen::Lineup => {
+                    let g = app.game.as_ref().unwrap();
+                    let k = g.available(g.me())[0];
+                    click(app, k.name(), now);
+                }
+                Screen::Race if app.my_move() => press(app, Key::Named(Named::Space), now),
+                Screen::Results => press(app, Key::Named(Named::Enter), now),
+                _ => {
+                    assert!(app.busy(), "stuck on {:?}", app.screen());
+                    app.update_at(Message::Frame(now), now);
+                }
+            }
+        }
+        panic!("the game never ended");
+    }
+
+    #[test]
+    fn whole_games_play_through_the_ui() {
+        for opponents in [1, 3, 5] {
+            let mut app = app(&format!("play{opponents}"));
+            let mut last = 0;
+            play(&mut app, opponents, |app| {
+                let (g, p) = (app.game.as_ref().unwrap(), app.play.as_ref().unwrap());
+                // No event is ever dropped or shown twice.
+                if let Some(e) = p.event(g) {
+                    assert!(e.seq == last || e.seq == last + 1, "{last} then {}", e.seq);
+                    last = e.seq;
+                }
+            });
+            click(&mut app, "Play again", Instant::now());
+            assert_eq!(app.screen(), Screen::Setup);
+            std::fs::remove_file(&app.path).unwrap();
+        }
+    }
+
+    #[test]
+    fn saves_resume_mid_race() {
+        let mut app = app("resume");
+        let now = Instant::now();
+        click(&mut app, "Start game", now);
+        while app.screen() == Screen::Draft {
+            app.update_at(Message::Skip, now);
+            let g = app.game.as_ref().unwrap();
+            if g.drafter().is_some() {
+                let k = g.market[0];
+                app.update_at(Message::Draft(k), now);
+            }
+        }
+        let g = app.game.as_ref().unwrap();
+        let k = g.available(g.me())[0];
+        app.update_at(Message::Pick(k), now);
+        app.update_at(Message::Skip, now);
+        assert!(app.my_move());
+        let again = App::load(app.path.clone());
+        assert!(again.my_move());
+        assert_eq!(serde_json::to_string(&again.game).unwrap(), serde_json::to_string(&app.game).unwrap());
+
+        // Something unreadable is set aside, not overwritten.
+        std::fs::write(&app.path, "{nope").unwrap();
+        assert_eq!(App::load(app.path.clone()).screen(), Screen::Setup);
+        std::fs::remove_file(app.path.with_extension("json.bad")).unwrap();
+    }
+
+    #[test]
+    fn leaving_asks_first() {
+        let mut app = app("leave");
+        let now = Instant::now();
+        click(&mut app, "Start game", now);
+        click(&mut app, "New game", now);
+        click(&mut app, "Keep playing", now);
+        assert_eq!(app.screen(), Screen::Draft);
+        click(&mut app, "New game", now);
+        click(&mut app, "Abandon", now);
+        assert_eq!(app.screen(), Screen::Setup);
+        std::fs::remove_file(&app.path).unwrap();
+    }
+
+    /// Not a pass/fail test: renders each screen to a PNG, to look at.
+    /// SNAPSHOTS=some/dir cargo test snapshots -- --ignored
+    #[test]
+    #[ignore]
+    fn snapshots() {
+        let dir = PathBuf::from(std::env::var("SNAPSHOTS").expect("set SNAPSHOTS to a folder"));
+        for (opponents, dark) in [(3, true), (5, false)] {
+            let mut app = app(&format!("snap{opponents}"));
+            app.prefs.dark = dark;
+            let shoot = |app: &App, name: &str| {
+                for (size, tag) in [(SIZE, ""), (MIN_SIZE, "-min")] {
+                    let file = dir.join(format!("{opponents}-{name}{tag}.png"));
+                    ui(app, size).snapshot(&app.theme()).unwrap().matches_image(file).unwrap();
+                }
+            };
+            shoot(&app, "setup");
+            let mut seen: Vec<String> = vec![];
+            let mut frames = 0;
+            play(&mut app, opponents, |app| {
+                let g = app.game.as_ref().unwrap();
+                let mut name = format!("{:?}", app.screen()).to_lowercase();
+                if app.screen() == Screen::Race {
+                    frames += 1;
+                    if app.my_move() && g.options().len() > 1 {
+                        name += "-choice";
+                    } else if app.play.as_ref().and_then(|p| p.event(g)).is_some_and(|e| e.racers.iter().any(|r| r.asleep())) {
+                        name += "-asleep";
+                    } else if frames == 700 {
+                        name += "-mid";
+                    } else {
+                        return;
+                    }
+                } else if g.bot_is_up() {
+                    return;
+                }
+                if !seen.contains(&name) {
+                    shoot(app, &name);
+                    seen.push(name);
+                }
+            });
+            shoot(&app, "gameover");
+            std::fs::remove_file(&app.path).unwrap();
         }
     }
 }

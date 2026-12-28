@@ -1,9 +1,8 @@
 //! The four rooms, one per race.
 
-use serde::Serialize;
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize)]
-#[serde(tag = "kind", content = "n", rename_all = "snake_case")]
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Space {
     /// Score a point.
     Star,
@@ -33,7 +32,7 @@ impl Track {
 }
 
 /// Every track is 32 tiles, counting GO (0) and the finish.
-const FINISH: i32 = 31;
+pub const FINISH: i32 = 31;
 
 pub const TRACKS: [Track; 4] = [
     Track {

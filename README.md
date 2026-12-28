@@ -1,97 +1,60 @@
-# Couch Runners
+# Couch Runners, for one
 
-A racing game for the living room, for 2 to 6 players. Everyone drafts a team
-of household oddballs, each with a power that bends the rules, and races them
-through the house. A TV shows the track; everyone plays from their phone.
+A single-player desktop version of [couch-runners](https://github.com/tlee753/couch-runners/tree/main), in Rust
+and [iced](https://iced.rs) 0.14. Draft a team of household oddballs, each with
+a power that bends the rules, and race them through the house against 1 to 5
+bots. No server, no phones, no network.
 
-![A race on the TV](docs/screenshots/tv-race.png)
-
-<p>
-  <img src="docs/screenshots/phone-draft.png" alt="Drafting racers on a phone" width="300">
-  <img src="docs/screenshots/phone-race.png" alt="Deciding what to do with a roll on a phone" width="300">
-</p>
-
-## How a game goes
-
-1. **Draft.** Take turns picking racers until everyone has 4. The order
-   reverses each round, so whoever picks last picks twice in a row.
-2. **Line up.** Before each race, everyone secretly picks one of their racers.
-   Each racer runs once. The lowest score goes first.
-3. **Race.** On your turn, roll and move. Some racers' powers give you a choice
-   before or after the roll.
-4. The race ends when three racers are home, or only one is still running.
-   After 4 races, the highest score wins. Race wins break ties.
-
-| Race | Room | 1st | 2nd | 3rd |
-|---|---|---|---|---|
-| 1 | Living Room | 5 | 3 | 1 |
-| 2 | Kitchen | 6 | 3 | 1 |
-| 3 | Laundry Room | 7 | 4 | 2 |
-| 4 | Back Porch | 9 | 5 | 2 |
-
-**Spaces** only count when your own move ends on them:
-⭐ star: score a point. 💨 fan: blown forward. 💦 spill: slide back.
-💤 cushion: miss your next turn.
-
-**Strays:** with 2 or 3 players, undrafted racers join until there are 4 on
-the track. They play themselves and can take places (and points) from you.
+![A race](docs/race.png)
 
 ## Run
 
 ```sh
-cargo run --release          # or PORT=8080 cargo run --release
+cargo run --release
 ```
 
-- **TV**: `http://<your-lan-ip>:3500/`
-- **Players**: `http://<your-lan-ip>:3500/play`, or scan the QR code on the TV.
+## How a game goes
 
-Everyone has to be on the same network.
+1. **Draft** 4 racers. The order reverses each round.
+2. **Line up.** Before each race, pick who runs. Each racer runs once, and the
+   bots pick in secret. The lowest score goes first.
+3. **Race.** Roll and move. Some powers give you a choice.
+4. A race ends when three racers are home, or only one is still running. After
+   4 races, the highest score wins. Race wins break ties.
 
-The TV is the host, and so is the first player to join. **Play for them**
-makes a move for whoever the game is waiting on. In the lobby, click a player's
-name on the TV to remove them.
+Spaces only count when your own move ends on them: ⭐ score a point, 💨 blown
+forward, 💦 slide back, 💤 miss your next turn. With 1 or 2 opponents, strays
+fill the track up to 4 racers. They can take places (and points) from you.
 
-## Saving
+| Key | |
+|---|---|
+| Space / Enter | first choice, or on to the next race |
+| 1, 2 | pick a choice by number |
+| S | skip ahead to your next decision |
 
-The game saves to `couch-runners-save.json` (in the folder you run from) after
-every change, and picks up from there next time. Use another file with
-`SAVE_FILE=friday.json`. A save that can't be read is renamed to `*.json.bad`.
+The game saves after every move and picks up where you left off, in your
+system's app data folder (`~/Library/Application Support/magic-athlete` on a
+Mac). Use another file with `SAVE_FILE=other.json`.
 
-Phones remember their seat. If one dies, open `/play` on another device and tap
-**I'm <name>**.
+## Code
 
-## Windows
-
-Same as Couch Libs and Couch Hex: a single exe with a tray icon. Building it
-from Linux needs MinGW-w64.
-
-```sh
-rustup target add x86_64-pc-windows-gnu
-cargo build --release --target x86_64-pc-windows-gnu
-```
-
-## How it works
-
-- `src/racers.rs`: the 24 racers and their card text.
-- `src/tracks.rs`: the four rooms and what they pay.
-- `src/game.rs`: all the rules, including what each power does. Actions go
-  through `Game::apply`; `Game::tick` moves the strays; `Game::view` builds the
-  JSON each screen gets. Everything that happens in a race is also an `Event`,
-  which the TV plays back one at a time.
-- `src/main.rs`: axum web server, one WebSocket per screen, and autosave.
-- `static/`: plain HTML/JS/CSS, compiled into the binary, so **rebuild after
-  editing them**.
+- `src/game.rs`: all the rules, and the bots. Everything that happens in a race
+  is an `Event` with a snapshot of the race at that moment.
+- `src/racers.rs`, `src/tracks.rs`: the 24 racers and the four rooms.
+- `src/playback.rs`: shows events one at a time and glides the tokens.
+- `src/board.rs`: draws the track. `src/views.rs`: every screen.
+- `src/save.rs`: settings and saved game. `src/style.rs`: colors and fonts.
 
 ## Test
 
 ```sh
-cargo test --release
-cargo test --release balance -- --ignored --nocapture   # win rate per racer
+cargo test                                          # rules, and whole games through the UI
+cargo test balance -- --ignored --nocapture         # win rate per racer
+SNAPSHOTS=/some/dir cargo test snapshots -- --ignored  # render every screen
 ```
 
-The first plays 400 full games with random bots, and checks powers one by one.
-The second prints how often each racer wins compared to an even share (1.00x),
-for tuning powers.
+If powers change, rerun `balance` and update `Kind::strength`, which the bots
+draft by.
 
 ## License
 

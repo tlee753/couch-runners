@@ -50,4 +50,34 @@ impl Kind {
         use Kind::*;
         !matches!(self, RoboVac | PiggyBank)
     }
+
+    /// Wins compared to an even share, from the `balance` test. Bots draft by it.
+    /// Racers that also earn points along the way are bumped up a little.
+    pub fn strength(self) -> f64 {
+        use Kind::*;
+        match self {
+            HallClock => 1.64,
+            Toaster => 1.59,
+            WelcomeMat => 1.49,
+            ThrowPillow => 1.39,
+            CouchPotato => 1.20,
+            DustBunny => 1.18,
+            HouseCat => 1.17,
+            RubberBand => 1.09,
+            JunkDrawer => 1.02,
+            Moth | Teapot => 0.99,
+            Doorstop => 0.98,
+            SnowGlobe => 0.94,
+            FridgeMagnet => 0.90,
+            LostSock => 0.84,
+            StickyNote => 0.83,
+            PiggyBank | RoboVac => 1.0,
+            Popcorn => 0.80,
+            PaperPlane => 0.79,
+            LuckyPenny => 0.71,
+            SmokeDetector => 0.68,
+            Houseplant => 0.67,
+            WindUpDuck => 0.58,
+        }
+    }
 }

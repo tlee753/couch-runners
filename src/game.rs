@@ -1,30 +1,19 @@
-//! Game state and rules. All mutations go through `Game::apply`, which
-//! validates the action and returns a human-readable error if it's illegal.
+//! Game state and rules: you against bots. Anything illegal is refused with a
+//! human-readable error.
 
 use crate::racers::Kind;
 use crate::tracks::{Space, TRACKS, Track};
 use rand::Rng;
-use rand::seq::{IndexedRandom, SliceRandom};
+use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::collections::HashMap;
 
-/// Player colors, in the order the picker shows them.
-const COLORS: [&str; 8] = [
-    "#ff4d6d", // red
-    "#ff8c1a", // orange
-    "#ffd23f", // yellow
-    "#7bd84a", // green
-    "#3fa7ff", // sky
-    "#a45bff", // purple
-    "#ff5bd1", // pink
-    "#f0f0f0", // white
-];
-const MIN_PLAYERS: usize = 2;
-const MAX_PLAYERS: usize = 6;
-const MAX_NAME: usize = 16;
+pub const MAX_OPPONENTS: usize = 5;
+/// How many player colors there are; the UI decides what they look like.
+pub const COLORS: usize = 8;
+const BOT_NAMES: [&str; 10] =
+    ["Nana", "Biscuit", "Uncle Lou", "Pepper", "Gus", "Marge", "Pickles", "Otis", "Dot", "Waffles"];
 /// Each player drafts one racer per race.
-const TEAM: usize = TRACKS.len();
+pub const TEAM: usize = TRACKS.len();
 /// Strays join until this many racers are on the track.
 const MIN_FIELD: usize = 4;
 /// Junk Drawer's rerolls per turn.
@@ -32,8 +21,6 @@ const REROLLS: u8 = 2;
 /// A race that somehow drags on is called off after this many turns.
 const MAX_TURNS: u32 = 400;
 const KEEP_EVENTS: usize = 80;
-/// How long the TV shows each event. Phones and strays wait for it too.
-const PACE_MS: u64 = 1400;
 
 type R = Result<(), String>;
 
@@ -45,25 +32,22 @@ fn d6() -> i32 {
     rand::rng().random_range(1..=6)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Player {
     pub name: String,
-    pub color: String,
-    pub token: String,
-    /// Join order. Seats are shuffled at the start, but the host stays put.
-    joined: u32,
+    /// Index into the UI's player colors.
+    pub color: usize,
+    pub human: bool,
     pub score: u32,
     pub wins: u32,
     pub team: Vec<Kind>,
     pub used: Vec<Kind>,
     /// Secret pick for the coming race.
-    pub pick: Option<Kind>,
+    pick: Option<Kind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Phase {
-    Lobby,
     /// Snake draft; `step` counts picks made.
     Draft { step: usize },
     /// Everyone secretly picks who to send out.
@@ -74,8 +58,7 @@ pub enum Phase {
 }
 
 /// Something the racer whose turn it is can choose to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opt {
     // Before rolling
     Roll,
@@ -90,7 +73,7 @@ pub enum Opt {
     GetUp,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Racer {
     pub kind: Kind,
     /// None for a stray.
@@ -102,11 +85,10 @@ pub struct Racer {
     /// Turns taken this race.
     turns: i32,
     /// Fluff (Dust Bunny).
-    fluff: i32,
+    pub fluff: i32,
     /// Added to the next roll (Houseplant, Rubber Band).
-    carry: i32,
+    pub carry: i32,
     /// Uses of a power that runs out (Lost Sock, Couch Potato).
-    #[serde(alias = "jumps")]
     uses: u8,
     /// Racers this one has already beeped at (Smoke Detector).
     beeped: Vec<usize>,
@@ -129,14 +111,14 @@ pub struct Race {
     /// Lucky Penny's call: true for odd.
     call: Option<bool>,
     /// Rerolls taken this turn (Junk Drawer).
-    #[serde(default)]
     rerolls: u8,
     turns: u32,
     /// Points won in this race, by player: stars as they're reached, places at the end.
     pub awarded: Vec<u32>,
 }
 
-/// One thing that happened, for the TV to play back in order.
+/// One thing that happened, for the screen to play back in order. It carries how
+/// things stood at that moment, so nothing on screen gets ahead of the playback.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Event {
     pub seq: u64,
@@ -144,44 +126,14 @@ pub struct Event {
     /// The racer it's about.
     pub racer: Option<usize>,
     pub die: Option<i32>,
-    /// Everyone's position after it happened.
-    pub pos: Vec<i32>,
-    /// Who was asleep after it happened.
-    #[serde(default)]
-    pub napping: Vec<bool>,
     /// Who it moved: (racer, from, to).
-    #[serde(default)]
     pub moves: Vec<(usize, i32, i32)>,
     /// Which turn of the race it's part of (0 before the first), and whose.
-    #[serde(default)]
     pub turn: u32,
-    #[serde(default)]
     pub mover: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Action {
-    Join {
-        name: String,
-        /// One of `COLORS`; omitted means "first free one".
-        #[serde(default)]
-        color: Option<String>,
-    },
-    Rename { name: String },
-    /// Take over a disconnected player's seat (e.g. their phone died).
-    Claim { seat: usize },
-    Leave,
-    Kick { seat: usize },
-    Start,
-    NewGame,
-    Draft { racer: Kind },
-    Pick { racer: Kind },
-    Choose { opt: Opt },
-    /// Host: on from the results screen.
-    Next,
-    /// Host: play for whoever everyone's waiting on.
-    Nudge,
+    pub racers: Vec<Racer>,
+    /// By player.
+    pub scores: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,54 +147,51 @@ pub struct Game {
     /// Racers nobody drafted, shuffled; strays come from here.
     leftovers: Vec<Kind>,
     pub race: Option<Race>,
-    events: Vec<Event>,
+    pub events: Vec<Event>,
     seq: u64,
-    /// Open websocket count per player token. Not saved: on load, everyone
-    /// starts offline and their phones reconnect with their stored token.
-    #[serde(skip)]
-    online: HashMap<String, u32>,
-    /// When the TV will be done showing everything up to `paced_seq`.
-    #[serde(skip)]
-    shown_at: u64,
-    #[serde(skip)]
-    paced_seq: u64,
 }
 
 impl Game {
-    pub fn new() -> Self {
+    /// Sit you down with some bots, in random seats, and start the draft.
+    pub fn new(name: &str, color: usize, opponents: usize) -> Self {
+        let mut rng = rand::rng();
+        let player = |name: &str, color, human| Player {
+            name: name.to_string(),
+            color,
+            human,
+            score: 0,
+            wins: 0,
+            team: vec![],
+            used: vec![],
+            pick: None,
+        };
+        let mut names = BOT_NAMES.to_vec();
+        names.retain(|n| !n.eq_ignore_ascii_case(name));
+        names.shuffle(&mut rng);
+        let mut players = vec![player(name, color, true)];
+        let colors = (0..COLORS).filter(|&c| c != color);
+        players.extend(names.iter().zip(colors).take(opponents.clamp(1, MAX_OPPONENTS)).map(|(n, c)| player(n, c, false)));
+        players.shuffle(&mut rng);
+
+        let mut deck = Kind::ALL.to_vec();
+        deck.shuffle(&mut rng);
+        // A few extra, so even the last pick is a choice (except with 6 players).
+        let leftovers = deck.split_off((players.len() * TEAM + 3).min(deck.len()));
+        deck.sort_by_key(|k| *k as usize);
         Game {
-            players: vec![],
-            phase: Phase::Lobby,
+            players,
+            phase: Phase::Draft { step: 0 },
             race_no: 0,
-            market: vec![],
-            leftovers: vec![],
+            market: deck,
+            leftovers,
             race: None,
             events: vec![],
             seq: 0,
-            online: HashMap::new(),
-            shown_at: 0,
-            paced_seq: 0,
         }
     }
 
-    pub fn resume_after_load(&mut self, now: u64) {
-        // Give the TV a moment to reconnect before any stray moves.
-        self.paced_seq = self.seq;
-        self.shown_at = now + 5000;
-    }
-
-    pub fn set_online(&mut self, token: &str, delta: i32) {
-        let n = self.online.entry(token.to_string()).or_insert(0);
-        *n = (*n as i32 + delta).max(0) as u32;
-    }
-
-    fn connected(&self, p: usize) -> bool {
-        self.online.get(&self.players[p].token).copied().unwrap_or(0) > 0
-    }
-
-    /// The earliest to join who's still connected shares host controls with the TV.
-    fn host(&self) -> Option<usize> {
-        (0..self.players.len()).filter(|&p| self.connected(p)).min_by_key(|&p| self.players[p].joined)
+    pub fn me(&self) -> usize {
+        self.players.iter().position(|p| p.human).expect("you have a seat")
     }
 
     pub fn track(&self) -> &'static Track {
@@ -257,187 +206,34 @@ impl Game {
         self.race.as_mut().expect("a race is on")
     }
 
-    // ---------------------------------------------------------------- actions
-
-    pub fn apply(&mut self, token: Option<&str>, action: Action, _now: u64) -> R {
-        let me = token.and_then(|t| self.players.iter().position(|p| p.token == t));
-        let is_host = token.is_none() || (me.is_some() && me == self.host());
-        let host_only = || if is_host { Ok(()) } else { err("Only the host can do that") };
-        match action {
-            Action::Join { name, color } => self.join(token, me, name, color),
-            Action::Rename { name } => {
-                let p = me.ok_or("You are not in this game")?;
-                self.players[p].name = clean_name(&name)?;
-                Ok(())
-            }
-            Action::Claim { seat } => {
-                let Some(token) = token else { return err("Only player devices can take a seat") };
-                if me.is_some() {
-                    return err("You already have a seat");
-                }
-                if seat >= self.players.len() {
-                    return err("No such seat");
-                }
-                if self.connected(seat) {
-                    return err("That player is still connected");
-                }
-                self.players[seat].token = token.to_string();
-                Ok(())
-            }
-            Action::Leave => {
-                let p = me.ok_or("You are not in this game")?;
-                if self.phase != Phase::Lobby {
-                    return err("You can only leave from the lobby");
-                }
-                self.players.remove(p);
-                Ok(())
-            }
-            Action::Kick { seat } => {
-                host_only()?;
-                if self.phase != Phase::Lobby {
-                    return err("Players can only be removed in the lobby");
-                }
-                if seat >= self.players.len() {
-                    return err("No such seat");
-                }
-                self.players.remove(seat);
-                Ok(())
-            }
-            Action::Start => {
-                host_only()?;
-                self.start()
-            }
-            Action::NewGame => {
-                host_only()?;
-                // Players whose phones are gone don't carry over.
-                let online = &self.online;
-                self.players.retain(|p| online.get(&p.token).copied().unwrap_or(0) > 0);
-                self.phase = Phase::Lobby;
-                self.race = None;
-                self.race_no = 0;
-                self.events.clear();
-                Ok(())
-            }
-            Action::Draft { racer } => {
-                let p = me.ok_or("You are not in this game")?;
-                if self.drafter() != Some(p) {
-                    return err("It's not your pick");
-                }
-                self.draft(p, racer)
-            }
-            Action::Pick { racer } => {
-                let p = me.ok_or("You are not in this game")?;
-                self.pick(p, racer)
-            }
-            Action::Choose { opt } => {
-                let p = me.ok_or("You are not in this game")?;
-                if self.phase != Phase::Race {
-                    return err("There's no race on");
-                }
-                let race = self.race();
-                if race.racers[race.current].owner != Some(p) {
-                    return err("It's not your turn");
-                }
-                self.choose(opt)
-            }
-            Action::Next => {
-                host_only()?;
-                if self.phase != Phase::Results {
-                    return err("Nothing to skip right now");
-                }
-                self.after_results();
-                Ok(())
-            }
-            Action::Nudge => {
-                host_only()?;
-                self.nudge()
-            }
+    /// Whether a bot (or a stray) has the next move.
+    pub fn bot_is_up(&self) -> bool {
+        match self.phase {
+            Phase::Draft { .. } => self.drafter() != Some(self.me()),
+            Phase::Race => self.race().racers[self.race().current].owner != Some(self.me()),
+            _ => false,
         }
-    }
-
-    fn join(&mut self, token: Option<&str>, me: Option<usize>, name: String, color: Option<String>) -> R {
-        let Some(token) = token else { return err("Only player devices can join") };
-        let name = clean_name(&name)?;
-        if self.phase != Phase::Lobby {
-            return err("A game is already in progress");
-        }
-        let taken = |c: &str| self.players.iter().enumerate().any(|(i, p)| Some(i) != me && p.color == c);
-        if let Some(c) = &color {
-            if !COLORS.contains(&c.as_str()) {
-                return err("That's not one of the colors");
-            }
-            if taken(c) {
-                return err("Someone else already has that color");
-            }
-        }
-        if let Some(i) = me {
-            self.players[i].name = name;
-            if let Some(c) = color {
-                self.players[i].color = c;
-            }
-            return Ok(());
-        }
-        if self.players.len() >= MAX_PLAYERS {
-            return err("The game is full");
-        }
-        let color = color
-            .or_else(|| COLORS.iter().find(|c| !taken(c)).map(|c| c.to_string()))
-            .expect("more colors than seats");
-        let joined = self.players.iter().map(|p| p.joined + 1).max().unwrap_or(0);
-        self.players.push(Player {
-            joined,
-            name,
-            color,
-            token: token.to_string(),
-            score: 0,
-            wins: 0,
-            team: vec![],
-            used: vec![],
-            pick: None,
-        });
-        Ok(())
-    }
-
-    fn start(&mut self) -> R {
-        if self.phase != Phase::Lobby {
-            return err("The game has already started");
-        }
-        let n = self.players.len();
-        if n < MIN_PLAYERS {
-            return err("Need at least 2 players");
-        }
-        let mut deck = Kind::ALL.to_vec();
-        deck.shuffle(&mut rand::rng());
-        // A few extra, so even the last pick is a choice (except with 6).
-        self.leftovers = deck.split_off((n * TEAM + 3).min(deck.len()));
-        self.market = deck;
-        self.market.sort_by_key(|k| *k as usize);
-        self.players.shuffle(&mut rand::rng());
-        for p in &mut self.players {
-            p.score = 0;
-            p.wins = 0;
-            p.team.clear();
-            p.used.clear();
-            p.pick = None;
-        }
-        self.race_no = 0;
-        self.race = None;
-        self.events.clear();
-        self.phase = Phase::Draft { step: 0 };
-        Ok(())
     }
 
     // ------------------------------------------------------- draft and lineup
 
     /// Whose pick it is: there and back again, so the last to pick goes twice.
-    fn drafter(&self) -> Option<usize> {
+    pub fn drafter(&self) -> Option<usize> {
         let Phase::Draft { step } = self.phase else { return None };
         let n = self.players.len();
         let (round, k) = (step / n, step % n);
         Some(if round.is_multiple_of(2) { k } else { n - 1 - k })
     }
 
-    fn draft(&mut self, p: usize, racer: Kind) -> R {
+    /// Your draft pick.
+    pub fn draft(&mut self, racer: Kind) -> R {
+        if self.drafter() != Some(self.me()) {
+            return err("It's not your pick");
+        }
+        self.draft_for(self.me(), racer)
+    }
+
+    fn draft_for(&mut self, p: usize, racer: Kind) -> R {
         let Phase::Draft { step } = self.phase else { return err("The draft is over") };
         let Some(i) = self.market.iter().position(|&k| k == racer) else {
             return err("That racer is taken");
@@ -450,42 +246,31 @@ impl Game {
             self.leftovers.append(&mut self.market);
             self.leftovers.retain(|k| k.can_be_stray());
             self.leftovers.shuffle(&mut rand::rng());
-            self.to_lineup();
+            self.phase = Phase::Lineup;
         }
         Ok(())
     }
 
-    fn to_lineup(&mut self) {
-        self.phase = Phase::Lineup;
-        self.race = None;
-        for p in &mut self.players {
-            p.pick = None;
-        }
-        // Only one racer left: nothing to decide.
-        if self.race_no == TEAM - 1 {
-            for p in 0..self.players.len() {
-                let last = self.available(p)[0];
-                self.pick(p, last).expect("the last racer can run");
-            }
-        }
-    }
-
-    fn available(&self, p: usize) -> Vec<Kind> {
+    /// A player's racers that haven't run yet.
+    pub fn available(&self, p: usize) -> Vec<Kind> {
         let pl = &self.players[p];
         pl.team.iter().copied().filter(|k| !pl.used.contains(k)).collect()
     }
 
-    fn pick(&mut self, p: usize, racer: Kind) -> R {
+    /// Send out your racer. The bots pick without looking, and the race starts.
+    pub fn pick(&mut self, racer: Kind) -> R {
         if self.phase != Phase::Lineup {
             return err("You can't pick a racer right now");
         }
-        if !self.available(p).contains(&racer) {
+        let me = self.me();
+        if !self.available(me).contains(&racer) {
             return err("That racer isn't available");
         }
-        self.players[p].pick = Some(racer);
-        if self.players.iter().all(|p| p.pick.is_some()) {
-            self.start_race();
+        for p in 0..self.players.len() {
+            let k = if p == me { racer } else { self.bot_pick(p) };
+            self.players[p].pick = Some(k);
         }
+        self.start_race();
         Ok(())
     }
 
@@ -537,14 +322,22 @@ impl Game {
 
     fn event(&mut self, racer: Option<usize>, die: Option<i32>, text: String) {
         self.seq += 1;
-        let pos: Vec<i32> = self.race.iter().flat_map(|r| &r.racers).map(|r| r.pos).collect();
-        let napping = self.race.iter().flat_map(|r| &r.racers).map(Racer::asleep).collect();
+        let race = self.race.as_ref().expect("a race is on");
         let moves = self.events.last().map_or(vec![], |last| {
-            let steps = last.pos.iter().zip(&pos).enumerate();
-            steps.filter(|(_, (a, b))| a != b).map(|(i, (&a, &b))| (i, a, b)).collect()
+            let steps = last.racers.iter().zip(&race.racers).enumerate();
+            steps.filter(|(_, (a, b))| a.pos != b.pos).map(|(i, (a, b))| (i, a.pos, b.pos)).collect()
         });
-        let (turn, mover) = self.race.as_ref().map_or((0, 0), |r| (r.turns, r.current));
-        self.events.push(Event { seq: self.seq, text, racer, die, pos, napping, moves, turn, mover });
+        self.events.push(Event {
+            seq: self.seq,
+            text,
+            racer,
+            die,
+            moves,
+            turn: race.turns,
+            mover: race.current,
+            racers: race.racers.clone(),
+            scores: self.players.iter().map(|p| p.score).collect(),
+        });
         if self.events.len() > KEEP_EVENTS {
             self.events.remove(0);
         }
@@ -569,10 +362,6 @@ impl Game {
             self.players[p].score += n;
             self.race_mut().awarded[p] += n;
         }
-    }
-
-    fn current_is_stray(&self) -> bool {
-        self.phase == Phase::Race && self.race().racers[self.race().current].owner.is_none()
     }
 
     /// Put a racer somewhere: handles the start, the finish and Smoke Detector.
@@ -708,7 +497,23 @@ impl Game {
         v
     }
 
-    fn choose(&mut self, opt: Opt) -> R {
+    /// How far you'll go this turn, if you don't get to roll.
+    pub fn my_fixed_move(&self) -> Option<i32> {
+        if self.phase != Phase::Race || self.bot_is_up() {
+            return None;
+        }
+        self.fixed_move(self.race().current)
+    }
+
+    /// Your choice on your turn.
+    pub fn choose(&mut self, opt: Opt) -> R {
+        if self.phase != Phase::Race || self.bot_is_up() {
+            return err("It's not your turn");
+        }
+        self.act(opt)
+    }
+
+    fn act(&mut self, opt: Opt) -> R {
         if !self.options().contains(&opt) {
             return err("You can't do that right now");
         }
@@ -986,19 +791,57 @@ impl Game {
         true
     }
 
-    fn after_results(&mut self) {
+    /// On from the results screen.
+    pub fn next(&mut self) -> R {
+        if self.phase != Phase::Results {
+            return err("The race isn't over");
+        }
+        self.race = None;
+        self.events.clear();
         if self.race_no + 1 < TRACKS.len() {
             self.race_no += 1;
-            self.to_lineup();
+            self.phase = Phase::Lineup;
         } else {
-            self.race = None;
             self.phase = Phase::GameOver;
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------- bots and strays
+
+    /// Make one move for the bot (or stray) whose turn it is.
+    pub fn bot_move(&mut self) {
+        if !self.bot_is_up() {
+            return;
+        }
+        let done = match self.phase {
+            Phase::Draft { .. } => {
+                let k = best(&self.market, |k| k.strength() + rand::rng().random_range(0.0..0.5));
+                self.draft_for(self.drafter().expect("drafting"), k)
+            }
+            _ => self.act(self.auto_opt()),
+        };
+        done.expect("bots play legal moves");
+    }
+
+    /// Who a bot sends out. Later rooms pay more, so it leans toward saving its best.
+    fn bot_pick(&self, p: usize) -> Kind {
+        let lean = (self.race_no + 1) as f64 / TEAM as f64 - 0.5;
+        best(&self.available(p), |k| k.strength() * lean + rand::rng().random_range(0.0..0.3))
+    }
+
+    /// Roughly how good it is for racer `i` to move `by`, counting the space it stops on.
+    fn outlook(&self, i: usize, by: i32) -> i32 {
+        let to = (self.race().racers[i].pos + by).min(self.track().finish);
+        to + match self.track().at(to) {
+            Some(Space::Star) if self.race().racers[i].owner.is_some() => 2,
+            Some(Space::Fan(n)) => n,
+            Some(Space::Spill(n)) => -n,
+            Some(Space::Cushion) => -4,
+            _ => 0,
         }
     }
 
-    // ------------------------------------------------- strays and the autopilot
-
-    /// A sensible choice for a stray, or for someone who's wandered off.
     fn auto_opt(&self) -> Opt {
         let opts = self.options();
         let race = self.race();
@@ -1014,148 +857,41 @@ impl Game {
                 Opt::Roll
             };
         };
-        if has(Opt::Reroll) && die <= 4 - race.rerolls as i32 {
+        let (pos, keep) = (race.racers[i].pos, self.outlook(i, die));
+        if pos + die >= self.track().finish {
+            Opt::Keep
+        } else if has(Opt::Reroll) && keep - pos <= 4 - race.rerolls as i32 {
             Opt::Reroll
-        } else if has(Opt::GetUp) {
+        } else if has(Opt::GetUp) && self.outlook(i, die + 4) > keep + 1 {
             Opt::GetUp
-        } else if has(Opt::Stretch) {
+        } else if has(Opt::Stretch) && self.outlook(i, die + 3) > keep + 1 {
             Opt::Stretch
-        } else if has(Opt::Soak) && race.racers[i].pos + die < self.track().finish {
+        } else if has(Opt::Soak) {
             Opt::Soak
         } else {
             Opt::Keep
         }
     }
-
-    /// Make one move for whoever the game is waiting on.
-    fn nudge(&mut self) -> R {
-        match self.phase {
-            Phase::Draft { .. } => {
-                let p = self.drafter().unwrap();
-                let k = *self.market.choose(&mut rand::rng()).unwrap();
-                self.draft(p, k)
-            }
-            Phase::Lineup => {
-                let p = self.players.iter().position(|p| p.pick.is_none()).ok_or("Everyone has picked")?;
-                let k = *self.available(p).choose(&mut rand::rng()).unwrap();
-                self.pick(p, k)
-            }
-            Phase::Race => self.choose(self.auto_opt()),
-            _ => err("Nobody to play for right now"),
-        }
-    }
-
-    /// Strays move on their own, once the TV has had time to show the last turn.
-    pub fn tick(&mut self, now: u64) -> bool {
-        let new = self.seq.saturating_sub(self.paced_seq).min(12);
-        if new > 0 {
-            self.paced_seq = self.seq;
-            self.shown_at = self.shown_at.max(now) + new * PACE_MS;
-        }
-        if !self.current_is_stray() || now < self.shown_at + 800 {
-            return false;
-        }
-        self.choose(self.auto_opt()).expect("autopilot plays legal moves");
-        true
-    }
-
-    // ------------------------------------------------------------------- view
-
-    /// Everyone the game is waiting on.
-    fn waiting(&self, p: usize) -> bool {
-        match self.phase {
-            Phase::Draft { .. } => self.drafter() == Some(p),
-            Phase::Lineup => self.players[p].pick.is_none(),
-            Phase::Race => self.race().racers[self.race().current].owner == Some(p),
-            _ => false,
-        }
-    }
-
-    pub fn view(&self, token: Option<&str>, _now: u64) -> Value {
-        let me = token.and_then(|t| self.players.iter().position(|p| p.token == t));
-        let players: Vec<Value> = self
-            .players
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                json!({
-                    "name": p.name, "color": p.color, "score": p.score, "wins": p.wins,
-                    "team": p.team, "used": p.used,
-                    // That they've picked is public; what they've picked isn't.
-                    "picked": p.pick.is_some(),
-                    "waiting": self.waiting(i),
-                    "connected": self.connected(i),
-                })
-            })
-            .collect();
-        let race = self.race.as_ref().map(|r| {
-            json!({
-                "racers": r.racers.iter().map(|x| json!({
-                    "kind": x.kind, "owner": x.owner, "pos": x.pos, "place": x.place, "napping": x.asleep(),
-                    "fluff": x.fluff, "carry": x.carry,
-                })).collect::<Vec<_>>(),
-                "current": r.current,
-                "die": r.die,
-                "awarded": r.awarded,
-            })
-        });
-        let t = self.track();
-        let spaces: Vec<Value> = t
-            .spaces
-            .iter()
-            .map(|(p, s)| {
-                let mut v = serde_json::to_value(s).unwrap();
-                v["pos"] = json!(p);
-                v
-            })
-            .collect();
-        let cast: serde_json::Map<String, Value> = Kind::ALL
-            .iter()
-            .map(|k| {
-                let id = serde_json::to_value(k).unwrap().as_str().unwrap().to_string();
-                (id, json!({ "name": k.name(), "emoji": k.emoji(), "power": k.power() }))
-            })
-            .collect();
-        json!({
-            "type": "state",
-            "phase": self.phase,
-            "race_no": self.race_no,
-            "race_count": TRACKS.len(),
-            "track": { "name": t.name, "blurb": t.blurb, "finish": t.finish, "spaces": spaces, "points": t.points },
-            "cast": cast,
-            "players": players,
-            "colors": COLORS,
-            "min_players": MIN_PLAYERS,
-            "max_players": MAX_PLAYERS,
-            "team_size": TEAM,
-            "market": self.market,
-            "race": race,
-            "events": self.events,
-            "pace": PACE_MS,
-            "me": me.map(|p| {
-                let mine = self.phase == Phase::Race && self.waiting(p);
-                json!({
-                    "index": p,
-                    "host": self.host() == Some(p),
-                    "pick": self.players[p].pick,
-                    "options": if mine { self.options() } else { vec![] },
-                    "fixed": if mine { self.fixed_move(self.race().current) } else { None },
-                })
-            }),
-        })
-    }
 }
 
-fn clean_name(name: &str) -> Result<String, String> {
-    let name: String = name.trim().chars().take(MAX_NAME).collect();
-    if name.is_empty() { err("Enter a name") } else { Ok(name) }
+fn best(of: &[Kind], mut worth: impl FnMut(Kind) -> f64) -> Kind {
+    let scored = of.iter().map(|&k| (worth(k), k));
+    scored.max_by(|a, b| a.0.total_cmp(&b.0)).expect("something to pick from").1
+}
+
+/// (rank, seat) for everyone, best first. Race wins break ties.
+pub fn standings(players: &[Player]) -> Vec<(usize, usize)> {
+    let key = |i: usize| (players[i].score, players[i].wins);
+    let mut order: Vec<usize> = (0..players.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(key(i)));
+    order.iter().map(|&i| (1 + order.iter().filter(|&&j| key(j) > key(i)).count(), i)).collect()
 }
 
 fn plural(n: i32, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-fn ordinal(n: usize) -> String {
+pub fn ordinal(n: usize) -> String {
     match n {
         1 => "first".into(),
         2 => "second".into(),
@@ -1167,20 +903,13 @@ fn ordinal(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::seq::IndexedRandom;
+    use std::collections::HashMap;
 
-    fn lobby(n: usize) -> Game {
-        let mut g = Game::new();
-        for i in 0..n {
-            let t = format!("t{i}");
-            g.set_online(&t, 1);
-            g.apply(Some(&t), Action::Join { name: format!("P{i}"), color: None }, 0).unwrap();
-        }
-        g
-    }
-
-    /// Two players' racers plus others, on the first track, ready to go.
+    /// One racer per player, on the first track, ready to go. Yours is the first.
     fn race_of(kinds: &[Kind]) -> Game {
-        let mut g = lobby(kinds.len());
+        let mut g = Game::new("P", 0, kinds.len() - 1);
+        g.players.sort_by_key(|p| !p.human);
         for (p, &k) in g.players.iter_mut().zip(kinds) {
             p.team = vec![k];
             p.pick = Some(k);
@@ -1200,32 +929,29 @@ mod tests {
         g.race().racers[i].pos
     }
 
-    /// Whole games through the public API, picking random legal moves.
+    /// Whole games, with you picking random legal moves.
     #[test]
     fn random_games_finish() {
         let mut rng = rand::rng();
         for game_no in 0..400 {
-            let n = 2 + game_no % 5;
-            let mut g = lobby(n);
-            g.apply(None, Action::Start, 0).unwrap();
-            let (mut now, mut steps) = (0, 0);
+            let n = 1 + game_no % 5;
+            let mut g = Game::new("P", game_no % COLORS, n);
+            assert_eq!(g.players.len(), n + 1);
+            let mut steps = 0;
             while g.phase != Phase::GameOver {
                 steps += 1;
                 assert!(steps < 20_000, "game {game_no} did not finish");
-                now += 20_000;
-                if g.phase == Phase::Results {
-                    g.apply(None, Action::Next, now).unwrap();
-                } else if g.current_is_stray() {
-                    g.tick(now);
-                } else if g.phase == Phase::Race && rng.random_bool(0.8) {
-                    let owner = g.race().racers[g.race().current].owner.unwrap();
-                    let tok = g.players[owner].token.clone();
-                    let v = g.view(Some(&tok), now);
-                    let opts = v["me"]["options"].as_array().unwrap().clone();
-                    let opt = serde_json::from_value(opts.choose(&mut rng).unwrap().clone()).unwrap();
-                    g.apply(Some(&tok), Action::Choose { opt }, now).unwrap();
+                if g.bot_is_up() {
+                    assert!(g.choose(Opt::Roll).is_err());
+                    g.bot_move();
                 } else {
-                    g.apply(None, Action::Nudge, now).unwrap();
+                    match g.phase {
+                        Phase::Draft { .. } => g.draft(*g.market.choose(&mut rng).unwrap()),
+                        Phase::Lineup => g.pick(*g.available(g.me()).choose(&mut rng).unwrap()),
+                        Phase::Race => g.choose(*g.options().choose(&mut rng).unwrap()),
+                        _ => g.next(),
+                    }
+                    .unwrap();
                 }
                 if let Some(r) = &g.race {
                     assert!(r.racers.len() >= MIN_FIELD);
@@ -1237,10 +963,7 @@ mod tests {
                 }
                 if steps % 40 == 0 {
                     // A save round-trips at any point.
-                    let online = g.online.clone();
                     g = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
-                    g.online = online;
-                    g.resume_after_load(now);
                 }
             }
             assert!(g.players.iter().all(|p| p.team.len() == TEAM && p.used.len() == TEAM));
@@ -1248,51 +971,22 @@ mod tests {
     }
 
     #[test]
-    fn picks_stay_secret() {
-        let mut g = lobby(3);
-        g.apply(None, Action::Start, 0).unwrap();
-        while g.phase != Phase::Lineup {
-            g.apply(None, Action::Nudge, 0).unwrap();
+    fn ties_share_a_rank() {
+        let mut g = Game::new("P", 0, 3);
+        for (p, (score, wins)) in g.players.iter_mut().zip([(5, 1), (9, 0), (5, 1), (5, 2)]) {
+            (p.score, p.wins) = (score, wins);
         }
-        let (tok, k) = (g.players[0].token.clone(), g.players[0].team[0]);
-        g.apply(Some(&tok), Action::Pick { racer: k }, 0).unwrap();
-        assert!(g.view(Some(&tok), 0)["me"]["pick"].is_string());
-        let other = g.players[1].token.clone();
-        for v in [g.view(None, 0), g.view(Some(&other), 0)] {
-            assert_eq!(v["players"][0]["picked"], true);
-            assert!(v["players"][0].get("pick").is_none());
-            assert!(v["me"]["pick"].is_null());
-        }
-    }
-
-    #[test]
-    fn host_survives_the_seat_shuffle() {
-        for _ in 0..20 {
-            let mut g = lobby(5);
-            g.apply(Some("t0"), Action::Start, 0).unwrap();
-            assert_eq!(g.view(Some("t0"), 0)["me"]["host"], true);
-            g.set_online("t0", -1);
-            assert_eq!(g.view(Some("t1"), 0)["me"]["host"], true);
-        }
-    }
-
-    #[test]
-    fn only_the_right_person_acts() {
-        let mut g = race_of(&[Kind::Moth, Kind::Teapot, Kind::Doorstop, Kind::SnowGlobe]);
-        assert!(g.apply(Some("t1"), Action::Choose { opt: Opt::Roll }, 0).is_err());
-        assert!(g.apply(Some("t1"), Action::Nudge, 0).is_err());
-        assert!(g.apply(Some("t0"), Action::Choose { opt: Opt::Reroll }, 0).is_err());
-        assert!(g.apply(Some("t0"), Action::Choose { opt: Opt::Roll }, 0).is_ok());
+        assert_eq!(standings(&g.players), [(1, 1), (2, 3), (3, 0), (3, 2)]);
     }
 
     #[test]
     fn junk_drawer_rerolls_twice_a_turn() {
         let mut g = race_of(&[Kind::JunkDrawer, Kind::ThrowPillow, Kind::Moth, Kind::LostSock]);
-        g.choose(Opt::Roll).unwrap();
-        g.choose(Opt::Reroll).unwrap();
+        g.act(Opt::Roll).unwrap();
+        g.act(Opt::Reroll).unwrap();
         assert_eq!(g.race().current, 0);
         // The second reroll stands: nothing left to decide.
-        g.choose(Opt::Reroll).unwrap();
+        g.act(Opt::Reroll).unwrap();
         assert_eq!(g.race().current, 1);
         // Nobody else gets to.
         g.race_mut().die = Some(1);
@@ -1305,7 +999,7 @@ mod tests {
         for want in [5, 10] {
             g.race_mut().current = 0;
             g.race_mut().die = Some(1);
-            g.choose(Opt::GetUp).unwrap();
+            g.act(Opt::GetUp).unwrap();
             assert_eq!(pos(&g, 0), want);
         }
         g.race_mut().current = 0;
@@ -1377,7 +1071,7 @@ mod tests {
         g.race_mut().racers[1].napping = true;
         g.begin_turn(1);
         let e = g.events.iter().rev().find(|e| e.text.contains("naps through")).unwrap();
-        assert!(e.napping[1]);
+        assert!(e.racers[1].asleep());
         assert!(!g.race().racers[1].napping);
         assert_eq!(g.race().current, 2);
     }
@@ -1386,12 +1080,12 @@ mod tests {
     fn stretch_then_snap_back() {
         let mut g = race_of(&[Kind::RubberBand, Kind::Moth, Kind::LostSock, Kind::RoboVac]);
         g.race_mut().die = Some(1);
-        g.choose(Opt::Stretch).unwrap();
+        g.act(Opt::Stretch).unwrap();
         assert_eq!(pos(&g, 0), 4);
         g.race_mut().current = 0;
         g.race_mut().die = Some(4);
         assert!(!g.options().contains(&Opt::Stretch));
-        g.choose(Opt::Keep).unwrap();
+        g.act(Opt::Keep).unwrap();
         assert_eq!(pos(&g, 0), 7);
         assert_eq!(g.race().racers[0].carry, 0);
     }
@@ -1400,11 +1094,11 @@ mod tests {
     fn soaked_rolls_pay_out_once() {
         let mut g = race_of(&[Kind::Houseplant, Kind::Moth, Kind::LostSock, Kind::RoboVac]);
         g.race_mut().die = Some(4);
-        g.choose(Opt::Soak).unwrap();
+        g.act(Opt::Soak).unwrap();
         assert_eq!(pos(&g, 0), 0);
         g.race_mut().current = 0;
         g.race_mut().die = Some(1);
-        g.choose(Opt::Keep).unwrap();
+        g.act(Opt::Keep).unwrap();
         assert_eq!(pos(&g, 0), 7);
         assert_eq!(g.race().racers[0].carry, 0);
     }
@@ -1466,11 +1160,11 @@ mod tests {
             deck.shuffle(&mut rand::rng());
             let mut g = race_of(&deck[..4 + n % 3]);
             g.race_no = n % 4;
-            // Fair start: turn order was shuffled away by race_of, so rotate.
+            // Fair start: race_of undoes the shuffled turn order, so rotate.
             let k = g.race().racers.len();
             g.begin_turn(rand::rng().random_range(0..k));
             while g.phase == Phase::Race {
-                g.nudge().unwrap();
+                g.act(g.auto_opt()).unwrap();
             }
             for r in &g.race().racers {
                 let e = tally.entry(r.kind).or_default();

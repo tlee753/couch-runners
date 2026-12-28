@@ -28,3 +28,5 @@ couch-runners-save.json*
 
 # Release builds
 dist/
+
+.DS_Store
