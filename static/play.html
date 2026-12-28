@@ -144,7 +144,7 @@ function bodyHtml(p) {
         ${st.market.map((k) => racerCard(st, k, { tag: 'button', attrs: `data-act="draft" data-k="${k}" ${p.waiting ? '' : 'disabled'}` })).join('')}${teamHtml(p)}`;
     }
     case 'lineup':
-      return `<h3>Race ${st.race_no + 1}: ${esc(st.track.name)}</h3><span class="muted">${esc(st.track.blurb)} Pays ${st.track.points.join(' / ')}.</span>
+      return `<h3>Race ${st.race_no + 1}: ${esc(st.track.name)}</h3><span class="muted">${esc(st.track.blurb)} Pays ${st.track.points.map((n, i) => `${['🥇', '🥈', '🥉'][i]} ${n}`).join(' / ')}.</span>
         ${p.team.filter((k) => !p.used.includes(k)).map((k) => racerCard(st, k, { tag: 'button', cls: me.pick === k ? 'picked' : '', attrs: `data-act="pick" data-k="${k}"` })).join('')}
         <div class="muted" style="text-align:center">${me.pick ? 'Locked in. Tap another to change your mind.' : 'Pick who runs. It\'s a secret until everyone has.'}</div>`;
     case 'race': return raceHtml(p);
