@@ -80,6 +80,17 @@ function racerCard(st, kind, { tag = 'div', attrs = '', cls = '', extra = '' } =
   return `<${tag} class="racer ${cls}" ${attrs}><span class="emoji">${c.emoji}</span><b>${esc(c.name)}${extra}</b><span class="power">${esc(c.power)}</span></${tag}>`;
 }
 
+function dieHtml(n) {
+  return `<span class="die">${n || '✕'}</span>`;
+}
+
+/** An event's text, then who it moved from where to where. */
+function eventHtml(st, e) {
+  const at = (n) => (n === 0 ? 'GO' : n === st.track.finish ? '🏁' : n);
+  return `<span>${esc(e.text)}</span>${e.moves.map(([i, from, to]) => `<span class="move ${to < from ? 'back' : ''}">
+    <span class="emoji">${st.cast[st.race.racers[i].kind].emoji}</span> ${at(from)} → ${at(to)}</span>`).join('')}`;
+}
+
 function ordinal(n) {
   return n + (['th', 'st', 'nd', 'rd'][n] || 'th');
 }

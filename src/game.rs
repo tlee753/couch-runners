@@ -32,6 +32,8 @@ const REROLLS: u8 = 2;
 /// A race that somehow drags on is called off after this many turns.
 const MAX_TURNS: u32 = 400;
 const KEEP_EVENTS: usize = 80;
+/// How long the TV shows each event. Phones and strays wait for it too.
+const PACE_MS: u64 = 1400;
 
 type R = Result<(), String>;
 
@@ -137,6 +139,14 @@ pub struct Event {
     pub die: Option<i32>,
     /// Everyone's position after it happened.
     pub pos: Vec<i32>,
+    /// Who it moved: (racer, from, to).
+    #[serde(default)]
+    pub moves: Vec<(usize, i32, i32)>,
+    /// Which turn of the race it's part of (0 before the first), and whose.
+    #[serde(default)]
+    pub turn: u32,
+    #[serde(default)]
+    pub mover: usize,
 }
 
 #[derive(Deserialize)]
@@ -181,10 +191,9 @@ pub struct Game {
     /// starts offline and their phones reconnect with their stored token.
     #[serde(skip)]
     online: HashMap<String, u32>,
-    /// When the stray whose turn it is will move.
+    /// When the TV will be done showing everything up to `paced_seq`.
     #[serde(skip)]
-    stray_at: Option<u64>,
-    /// `seq` when the current turn's stray timer was last set, to pace it.
+    shown_at: u64,
     #[serde(skip)]
     paced_seq: u64,
 }
@@ -201,7 +210,7 @@ impl Game {
             events: vec![],
             seq: 0,
             online: HashMap::new(),
-            stray_at: None,
+            shown_at: 0,
             paced_seq: 0,
         }
     }
@@ -209,7 +218,7 @@ impl Game {
     pub fn resume_after_load(&mut self, now: u64) {
         // Give the TV a moment to reconnect before any stray moves.
         self.paced_seq = self.seq;
-        self.stray_at = self.current_is_stray().then_some(now + 5000);
+        self.shown_at = now + 5000;
     }
 
     pub fn set_online(&mut self, token: &str, delta: i32) {
@@ -518,8 +527,13 @@ impl Game {
 
     fn event(&mut self, racer: Option<usize>, die: Option<i32>, text: String) {
         self.seq += 1;
-        let pos = self.race.iter().flat_map(|r| &r.racers).map(|r| r.pos).collect();
-        self.events.push(Event { seq: self.seq, text, racer, die, pos });
+        let pos: Vec<i32> = self.race.iter().flat_map(|r| &r.racers).map(|r| r.pos).collect();
+        let moves = self.events.last().map_or(vec![], |last| {
+            let steps = last.pos.iter().zip(&pos).enumerate();
+            steps.filter(|(_, (a, b))| a != b).map(|(i, (&a, &b))| (i, a, b)).collect()
+        });
+        let (turn, mover) = self.race.as_ref().map_or((0, 0), |r| (r.turns, r.current));
+        self.events.push(Event { seq: self.seq, text, racer, die, pos, moves, turn, mover });
         if self.events.len() > KEEP_EVENTS {
             self.events.remove(0);
         }
@@ -756,7 +770,14 @@ impl Game {
             }
         } else {
             let d = d6();
-            (d, format!("{who} rolls a {d}."))
+            match self.race().call {
+                Some(odd) => {
+                    let call = if odd { "odd" } else { "even" };
+                    let verdict = if odd == (d % 2 == 1) { "Called it!" } else { "Wrong." };
+                    (d, format!("{who} calls {call} and rolls a {d}. {verdict}"))
+                }
+                None => (d, format!("{who} rolls a {d}.")),
+            }
         };
         self.race_mut().die = Some(die);
         self.event(Some(i), Some(die), text);
@@ -767,27 +788,31 @@ impl Game {
     }
 
     /// The roll stands. Add it all up and move.
-    fn commit(&mut self, i: usize, die: i32, mut bonus: i32) {
+    fn commit(&mut self, i: usize, die: i32, extra: i32) {
         let ahead = {
             let rs = &self.race().racers;
             rs.iter().filter(|r| r.pos > rs[i].pos).count() as i32
         };
         let call = self.race().call;
         let r = &mut self.race_mut().racers[i];
-        bonus += std::mem::take(&mut r.carry);
+        // Everything added to the roll, and why.
+        let mut adds = vec![
+            (extra, if r.kind == Kind::CouchPotato { "for getting up" } else { "stretch" }),
+            (std::mem::take(&mut r.carry), if r.kind == Kind::Houseplant { "soaked up" } else { "snapping back" }),
+        ];
         let mut pops = vec![];
         match r.kind {
             Kind::DustBunny => {
-                bonus += r.fluff;
+                adds.push((r.fluff, "fluff"));
                 if die <= 4 {
                     r.fluff = (r.fluff + 1).min(3);
                 }
             }
-            Kind::RoboVac | Kind::ThrowPillow => bonus += 1,
-            Kind::HouseCat if die > 0 => bonus += 1,
-            Kind::WindUpDuck => bonus += (3 - r.turns).max(0),
-            Kind::Moth => bonus += ahead.min(2),
-            Kind::LuckyPenny if call == Some(die % 2 == 1) => bonus += 2,
+            Kind::RoboVac | Kind::ThrowPillow => adds.push((1, "from its power")),
+            Kind::HouseCat if die > 0 => adds.push((1, "from its power")),
+            Kind::WindUpDuck => adds.push(((3 - r.turns).max(0), "wound up")),
+            Kind::Moth => adds.push((ahead.min(2), "for racers ahead")),
+            Kind::LuckyPenny if call == Some(die % 2 == 1) => adds.push((2, "for the right call")),
             Kind::Popcorn => {
                 let mut last = die;
                 while last == 6 {
@@ -798,13 +823,15 @@ impl Game {
             _ => {}
         }
         for p in pops {
-            bonus += p;
+            adds.push((p, "popped"));
             self.event(Some(i), Some(p), format!("Pop! Popcorn adds a {p}."));
         }
-        let total = (die + bonus).max(0);
-        if bonus != 0 {
-            let text = format!("{} moves {total} ({die} {} {}).", self.label(i), if bonus > 0 { "+" } else { "−" }, bonus.abs());
-            self.event(Some(i), None, text);
+        adds.retain(|&(n, _)| n != 0);
+        let total = (die + adds.iter().map(|&(n, _)| n).sum::<i32>()).max(0);
+        if !adds.is_empty() {
+            let sum: String =
+                adds.iter().map(|(n, why)| format!(" {} {} {why}", if *n > 0 { "+" } else { "−" }, n.abs())).collect();
+            self.event(Some(i), None, format!("Rolled {die}{sum} = {total}."));
         }
         self.advance(i, total, Some(die));
     }
@@ -820,7 +847,7 @@ impl Game {
             let at = self.race().racers[d].pos;
             if from < at && at < to {
                 to = at;
-                self.event(Some(d), None, format!("Doorstop holds the door shut on {}.", self.label(i)));
+                self.event(Some(d), None, format!("Doorstop blocks {}: no passing on a 4 or less.", self.label(i)));
             }
         }
         let held = to < (from + total).min(self.track().finish);
@@ -845,7 +872,7 @@ impl Game {
             self.land(i);
         }
         if held && let Some(d) = self.find(Kind::Doorstop) {
-            self.shove(d, 3, "Doorstop scoots ahead 3.");
+            self.shove(d, 3, "Doorstop stopped someone, so it scoots ahead 3.");
         }
         // Powers that listen for rolls.
         if let Some(d) = die {
@@ -853,7 +880,7 @@ impl Game {
                 && let Some(t) = self.find(Kind::Teapot)
                 && t != i
             {
-                self.shove(t, 2, "Teapot whistles and moves 2.");
+                self.shove(t, 2, "A 1 was rolled: Teapot whistles and moves 2.");
             }
             if d == 3 && let Some(g) = self.find(Kind::SnowGlobe) {
                 self.shake(g);
@@ -911,7 +938,7 @@ impl Game {
         if let Some(j) = first
             && j != globe
         {
-            self.shove(j, -2, &format!("Snow Globe shakes the room: {} tumbles back 2.", self.label(j)));
+            self.shove(j, -2, &format!("A 3 was rolled: Snow Globe shakes the leader, {}, back 2.", self.label(j)));
         }
         self.shove(globe, 1, "Snow Globe slides ahead 1.");
     }
@@ -1008,26 +1035,16 @@ impl Game {
 
     /// Strays move on their own, once the TV has had time to show the last turn.
     pub fn tick(&mut self, now: u64) -> bool {
-        if !self.current_is_stray() {
-            self.stray_at = None;
+        let new = self.seq.saturating_sub(self.paced_seq).min(12);
+        if new > 0 {
+            self.paced_seq = self.seq;
+            self.shown_at = self.shown_at.max(now) + new * PACE_MS;
+        }
+        if !self.current_is_stray() || now < self.shown_at + 800 {
             return false;
         }
-        match self.stray_at {
-            None => {
-                // First stray move after a stretch of events waits for all of them.
-                let new = self.seq.saturating_sub(self.paced_seq).min(12);
-                self.paced_seq = self.seq;
-                self.stray_at = Some(now + 900 + new * 700);
-                false
-            }
-            Some(t) if now >= t => {
-                self.paced_seq = self.seq;
-                self.stray_at = None;
-                self.choose(self.auto_opt()).expect("autopilot plays legal moves");
-                true
-            }
-            Some(_) => false,
-        }
+        self.choose(self.auto_opt()).expect("autopilot plays legal moves");
+        true
     }
 
     // ------------------------------------------------------------------- view
@@ -1102,6 +1119,7 @@ impl Game {
             "market": self.market,
             "race": race,
             "events": self.events,
+            "pace": PACE_MS,
             "me": me.map(|p| {
                 let mine = self.phase == Phase::Race && self.waiting(p);
                 json!({
@@ -1328,6 +1346,17 @@ mod tests {
         assert_eq!(run(Kind::PaperPlane, 12), 18);
         assert_eq!(run(Kind::HallClock, 5), 9);
         assert_eq!(run(Kind::PaperPlane, 5), 11);
+    }
+
+    #[test]
+    fn events_say_who_moved_where_and_why() {
+        let mut g = race_of(&[Kind::ThrowPillow, Kind::Moth, Kind::LostSock, Kind::RoboVac]);
+        g.commit(0, 4, 0);
+        let evs = &g.events[g.events.len() - 2..];
+        assert_eq!(evs[0].text, "Rolled 4 + 1 from its power = 5.");
+        assert_eq!(evs[1].moves, [(0, 0, 5)]);
+        assert_eq!((evs[0].turn, evs[0].mover), (evs[1].turn, 0));
+        assert!(g.race().turns > evs[1].turn);
     }
 
     #[test]

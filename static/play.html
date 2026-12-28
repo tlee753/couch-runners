@@ -39,15 +39,36 @@ $('name').value = localStorage.getItem('couchrunners-name') || '';
 let pickedColor = localStorage.getItem('couchrunners-color');
 let st = null;
 let wasWaiting = false;
+let latest = null;   // newest from the server
+let seenSeq = null;
+let shownAt = 0;     // when the TV will have shown everything up to seenSeq
+let holding = null;  // timer for catching up with the TV
 
 const conn = connect(token, (s) => {
-  st = s;
+  const last = s.events.length ? s.events[s.events.length - 1].seq : 0;
+  const fresh = seenSeq == null ? 0 : s.events.filter((e) => e.seq > seenSeq).length;
+  latest = s;
+  if (last) seenSeq = last;
+  else if (seenSeq == null) seenSeq = 0;
+  clearTimeout(holding);
+  shownAt = Math.max(shownAt, Date.now()) + fresh * s.pace;
+  // Mid-race, wait for the TV to show what happened: no spoilers, and no rolling over it.
+  const wait = shownAt - Date.now();
+  if (st && st.phase.kind === 'race' && s.race && wait > 0) {
+    st.watching = true;
+    render();
+    holding = setTimeout(show, wait);
+  } else show();
+}, toast);
+
+function show() {
+  st = latest;
   // Buzz when it becomes your turn.
   const waiting = !!st.me && st.players[st.me.index].waiting;
   if (waiting && !wasWaiting && navigator.vibrate) navigator.vibrate(150);
   wasWaiting = waiting;
   render();
-}, toast);
+}
 const send = (type, extra = {}) => conn.send({ type, ...extra });
 
 $('joinBtn').onclick = () => {
@@ -114,7 +135,7 @@ function render() {
   setHtml($('body'), bodyHtml(p));
   // The host can move things along from their phone too.
   const others = st.players.some((x, i) => x.waiting && i !== me.index);
-  $('hostbar').hidden = !(me.host && others);
+  $('hostbar').hidden = !(me.host && others) || !!st.watching;
   setHtml($('hostbar'), '<span class="muted">Host</span><button class="secondary" data-act="nudge">Play for whoever we\'re waiting on</button>');
 }
 
@@ -180,7 +201,7 @@ function raceHtml(p) {
   const cur = race.racers[race.current];
   const mine = race.racers.find((r) => r.owner === st.me.index);
   const curName = cur.owner == null ? `${st.cast[cur.kind].name} (stray)` : st.players[cur.owner].name;
-  const top = p.waiting
+  const top = st.watching ? '<div class="note" style="padding:12px">📺 Watch the big screen…</div>' : p.waiting
     ? `<div class="card">${race.die != null ? `<div class="bigdie"><span class="die">${race.die || '✕'}</span></div>` : '<b style="text-align:center;font-size:22px">Your turn!</b>'}
         <div class="opts">${st.me.options.map((o) => optHtml(o, mine)).join('')}</div></div>`
     : `<div class="note" style="padding:12px">${mine.place ? `You finished ${ordinal(mine.place)}! 🎉<br>` : ''}${esc(curName)}'s turn…</div>`;
@@ -188,7 +209,7 @@ function raceHtml(p) {
     <span class="emoji">${st.cast[r.kind].emoji}</span><span>${r.owner == null ? 'Stray' : esc(st.players[r.owner].name)}</span>
     <span class="bar"><i style="width:${(r.pos / st.track.finish) * 100}%"></i></span><span>${r.place ? ordinal(r.place) : `${r.pos}/${st.track.finish}`}</span></div>`).join('');
   return `${top}${racerCard(st, mine.kind)}<div class="card mini">${lines}</div>
-    <div class="log">${st.events.slice(-6).reverse().map((e) => `<div>${esc(e.text)}</div>`).join('')}</div>`;
+    <div class="log">${st.events.slice(-6).reverse().map((e) => `<div>${e.die != null ? dieHtml(e.die) : ''}${eventHtml(st, e)}</div>`).join('')}</div>`;
 }
 </script>
 </body>

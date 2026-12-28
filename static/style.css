@@ -124,12 +124,22 @@ button.racer:disabled { background: var(--card); color: var(--text); opacity: 0.
 .track .num.word { font-size: 40px; }
 .track .cell.end + .num { font-size: 32px; fill: var(--accent-ink); }
 .track .what { font-size: 20px; font-weight: 800; fill: #fff; }
-.token { transition: transform 0.55s cubic-bezier(0.4, 0, 0.3, 1.2); }
+.token { transition: transform 0.9s cubic-bezier(0.4, 0, 0.3, 1.2); }
 .token circle { stroke-width: 5; }
 .token .face { font-size: 27px; }
 .token.now circle { filter: drop-shadow(0 0 7px var(--accent)); }
-.call { display: flex; align-items: center; justify-content: center; gap: 18px; min-height: 76px; font-weight: 700;
-  font-size: clamp(20px, 2.1vw, 34px); background: var(--card); border-radius: 18px; padding: 8px 20px; }
+/* A fixed height, so a busy turn never resizes the track. */
+.call { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr); gap: 20px; align-items: center;
+  height: clamp(116px, 16vh, 190px); background: var(--card); border-radius: 18px; padding: 8px 24px; font-weight: 700; text-align: left; }
+.up { display: flex; align-items: center; gap: 14px; font-size: clamp(18px, 1.7vw, 32px); line-height: 1.15; }
+.up .emoji { font-size: 1.6em; }
+.recap { display: flex; align-items: center; gap: 20px; min-width: 0; }
+.dice { flex: none; display: flex; gap: 8px; min-width: 56px; }
+.steps-log { display: grid; gap: 6px; min-width: 0; font-size: clamp(13px, 1.1vw, 21px); color: var(--text2); }
+.steps-log > div:last-child { font-size: 1.25em; color: var(--text); }
+.move { display: inline-block; margin-left: 10px; padding: 0 9px; border-radius: 8px; background: var(--card2); color: var(--good); white-space: nowrap; }
+.move.back { color: var(--bad); }
+#trail { fill: none; stroke-width: 12; stroke-linejoin: round; stroke-linecap: round; opacity: 0.75; }
 .die { flex: none; width: 56px; height: 56px; border-radius: 12px; background: #fffdf3; color: #1a1a2e; display: inline-flex;
   align-items: center; justify-content: center; font-weight: 900; font-size: 34px; animation: tumble 0.35s ease-out; }
 @keyframes tumble { from { transform: rotate(-200deg) scale(0.4); } }
@@ -178,6 +188,7 @@ button.racer:disabled { background: var(--card); color: var(--text); opacity: 0.
 .mini .bar i { display: block; height: 100%; background: var(--c); transition: width 0.4s; }
 .mini .line.now { font-weight: 800; }
 .log { font-size: 15px; color: var(--text2); display: grid; gap: 4px; }
+.log .die { width: 22px; height: 22px; border-radius: 6px; font-size: 14px; margin-right: 8px; animation: none; }
 .play .board .row { grid-template-columns: 1.4em auto 1fr auto auto; }
 .play .board .row > .emoji { display: none; }
 .hostbar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 10px; align-items: center; justify-content: center;
