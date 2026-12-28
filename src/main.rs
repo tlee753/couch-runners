@@ -274,7 +274,7 @@ mod tests {
     use iced_test::simulator::tap_key;
 
     fn app(file: &str) -> App {
-        let path = std::env::temp_dir().join(format!("magic-athlete-test-{}-{file}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("couch-runners-iced-test-{}-{file}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         App::load(path)
     }

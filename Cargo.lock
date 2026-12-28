@@ -584,6 +584,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "couch-runners-iced"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "iced",
+ "iced_test",
+ "rand",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1725,18 +1737,6 @@ dependencies = [
  "float_next_after",
  "lyon_path",
  "num-traits",
-]
-
-[[package]]
-name = "magic-athlete"
-version = "0.1.0"
-dependencies = [
- "dirs",
- "iced",
- "iced_test",
- "rand",
- "serde",
- "serde_json",
 ]
 
 [[package]]

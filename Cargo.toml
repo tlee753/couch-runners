@@ -1,5 +1,5 @@
 [package]
-name = "magic-athlete"
+name = "couch-runners-iced"
 version = "0.1.0"
 edition = "2024"
 description = "Couch Runners as a single-player desktop game"

@@ -35,7 +35,7 @@ struct Saved<'a> {
 /// `SAVE_FILE`, or the usual place for app data.
 pub fn path() -> PathBuf {
     std::env::var_os("SAVE_FILE").map(PathBuf::from).unwrap_or_else(|| {
-        dirs::data_dir().unwrap_or_else(|| ".".into()).join("magic-athlete").join("save.json")
+        dirs::data_dir().unwrap_or_else(|| ".".into()).join("couch-runners-iced").join("save.json")
     })
 }
 
